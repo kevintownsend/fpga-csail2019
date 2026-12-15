@@ -13,7 +13,7 @@ PART="xcvu47p-fsvh2892-2-e"
 usage() {
   cat <<EOF
 Usage: $0 [--preset tiny128|small256|med512|csail3072_m6|csail3072_m4]
-          [--top csail2019_solver_core|squarer_slice|horner_reducer|reduction_table_bank]
+          [--top csail2019_solver_core|csail2019_ocl_top|squarer_slice|horner_reducer|reduction_table_bank]
           [--rom-mode 0|1] [--read-phases N] [--clk-period NS] [--threads N] [--do-impl]
 EOF
   exit 1

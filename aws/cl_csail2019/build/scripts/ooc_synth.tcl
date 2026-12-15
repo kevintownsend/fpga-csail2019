@@ -44,6 +44,8 @@ set rtl_files [list \
   [file join $opts(repo_root) rtl core squarer_slice.sv] \
   [file join $opts(repo_root) rtl core horner_reducer.sv] \
   [file join $opts(repo_root) rtl core csail2019_solver_core.sv] \
+  [file join $opts(repo_root) aws cl_csail2019 design csail2019_ocl_regs.sv] \
+  [file join $opts(repo_root) aws cl_csail2019 design csail2019_ocl_top.sv] \
 ]
 
 foreach f $rtl_files {
@@ -56,7 +58,7 @@ set window_limbs [expr {$base_limbs / $opts(fold_factor)}]
 set reduce_limbs [expr {$window_limbs + 3}]
 
 set synth_cmd [list synth_design -mode out_of_context -top $opts(top) -part $opts(part)]
-if {$opts(top) eq "csail2019_solver_core"} {
+if {$opts(top) eq "csail2019_solver_core" || $opts(top) eq "csail2019_ocl_top"} {
   lappend synth_cmd -generic "MOD_BITS=$opts(mod_bits)"
   lappend synth_cmd -generic "LIMB_W=$opts(limb_w)"
   lappend synth_cmd -generic "FOLD_FACTOR=$opts(fold_factor)"

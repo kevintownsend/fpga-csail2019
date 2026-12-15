@@ -148,35 +148,35 @@ Two compile-time table modes are supported via `TABLE_ROM_MODE`:
 
 ### 5.1 Shell Boundary & Tie-Offs
 
-`aws/cl_csail2019/design/cl_csail2019.sv` instantiates the portable solver from `rtl/core/` and connects only:
+[`aws/cl_csail2019/design/cl_csail2019.sv`](../aws/cl_csail2019/design/cl_csail2019.sv) instantiates [`csail2019_ocl_top`](../aws/cl_csail2019/design/csail2019_ocl_top.sv) (which binds [`csail2019_ocl_regs`](../aws/cl_csail2019/design/csail2019_ocl_regs.sv) to [`csail2019_solver_core`](../rtl/core/csail2019_solver_core.sv)) and connects only:
 
-- `sh_cl_ocl_*` / `cl_sh_ocl_*` (32-bit AXI-Lite slave on BAR0, clocked by `clk_main_a0`)
-- `clk_main_a0`, `rst_main_n`, and the `AWS_CLK_GEN` core clock (`clk_core`)
+- `ocl_cl_*` / `cl_ocl_*` (32-bit AXI4-Lite slave on BAR0, clocked by `clk_main_a0`)
+- `clk_main_a0`, `rst_main_n` (synchronized via a 2-FF active-low bridge), `cl_sh_id0`/`cl_sh_id1`, and `cl_sh_status_vled` (and future `AWS_CLK_GEN` `clk_core`)
 
-All unused interfaces (`PCIS`, `PCIM`, `DDR`, `HBM`, `SDA`, virtual JTAG/interrupts) are tied to valid inactive defaults per AWS F2 HDK rules.
+All unused interfaces (`FLR`, `DDR`, `SDA`, `SH_BAR1`, `DMA_PCIS`, `PCIM`, `APPPF_IRQ`) are tied to valid inactive defaults via AWS F2 HDK `unused_*_template.inc` includes.
 
 ### 5.2 OCL AXI-Lite Register Map (BAR0)
 
-All registers are 32-bit word-aligned. Multi-word 64-bit counters latch atomically when reading the `_LO` word (capturing `_HI` into a shadow register) or when the solver is `PAUSED`/`IDLE`.
+All registers are 32-bit word-aligned (`addr[11:2]`). Multi-word 64-bit counters latch atomically when reading `_LO` (capturing `CURR_ITER_HI` into a shadow register) or when the solver is `PAUSED`/`IDLE`/`DONE`.
 
 | Byte Offset | Name | Access | Description |
 | --- | --- | --- | --- |
-| `0x0000` | `CTRL` | RW | `[0]` `START` (W1P), `[1]` `PAUSE_REQ`, `[2]` `RESUME` (W1P), `[3]` `SOFT_RESET` (W1P) |
-| `0x0004` | `STATUS` | RO | `[1:0]` `STATE` (`0=IDLE`, `1=RUN`, `2=PAUSED`, `3=DONE`), `[2]` `TABLES_LOADED`, `[3]` `ROM_MODE` |
-| `0x0008` | `BUILD_ID` | RO | Version magic, `FOLD_FACTOR`, `NUM_LIMBS`, `LIMB_W` packed metadata |
-| `0x000C` | `CLK_CFG` | RO | Core clock / parameter status |
-| `0x0010` | `TARGET_ITER_LO` | RW | Lower 32 bits of target iteration count $t$ (write only when `IDLE`) |
-| `0x0014` | `TARGET_ITER_HI` | RW | Upper 32 bits of target iteration count $t$ |
+| `0x0000` | `CTRL` | RW | `[0]` `START` (W1P, gated by `TABLES_LOADED \|\| ROM_MODE`), `[1]` `PAUSE_REQ` (RW sticky level; auto-cleared on `START`/`RESUME`/`SOFT_RESET`), `[2]` `RESUME` (W1P), `[3]` `SOFT_RESET` (W1P) |
+| `0x0004` | `STATUS` | RO | `[1:0]` `STATE` (`0=IDLE`, `1=RUN`, `2=PAUSED`, `3=DONE`), `[2]` `TABLES_LOADED` (preserved across `SOFT_RESET`), `[3]` `ROM_MODE`, `[4]` `PAUSE_REQ` |
+| `0x0008` | `BUILD_ID` | RO | `{8'hC5, 4'h1, FOLD_FACTOR[3:0], NUM_LIMBS[7:0], READ_PHASES[3:0], TABLE_CHUNK_W[3:0]}` |
+| `0x000C` | `CLK_CFG` | RO | `{MOD_BITS[11:0], CYC_PER_ITER[7:0], LIMB_W[4:0], REDUNDANT_BITS[2:0], CLK_CFG_ID[3:0]}` |
+| `0x0010` | `TARGET_ITER_LO` | RW | Lower 32 bits of target iteration count $t$ (write only when `IDLE`/`DONE`) |
+| `0x0014` | `TARGET_ITER_HI` | RW | Upper 32 bits of target iteration count $t$ (write only when `IDLE`/`DONE`) |
 | `0x0018` | `CURR_ITER_LO` | RO | Lower 32 bits of completed squaring count $i$ (latches `CURR_ITER_HI`) |
 | `0x001C` | `CURR_ITER_HI` | RO | Upper 32 bits of latched squaring count $i$ |
-| `0x0020` | `CHKPT_INT_LO` | RW | Auto-pause checkpoint interval lower 32 bits (`0` = disabled) |
-| `0x0024` | `CHKPT_INT_HI` | RW | Auto-pause checkpoint interval upper 32 bits |
+| `0x0020` | `CHKPT_INT_LO` | RW | Auto-pause checkpoint interval lower 32 bits (`0` = disabled; write when `!= RUN`) |
+| `0x0024` | `CHKPT_INT_HI` | RW | Auto-pause checkpoint interval upper 32 bits (write when `!= RUN`) |
 | `0x0028` | `TABLE_SEL` | RW | Reduction table index $k$ (ignored when `TABLE_ROM_MODE = 1`) |
 | `0x002C` | `TABLE_ADDR` | RW | Table entry index $v \in [0, 2^c - 1]$ |
 | `0x0030` | `TABLE_WORD_IDX` | RW | Limb/word index within the 3072-bit table entry |
-| `0x0034` | `TABLE_WDATA` | RW | Word write data for selected table entry |
-| `0x0038` | `TABLE_CMD` | RW | `[0]` Write strobe (W1P), `[1]` Mark tables valid/commit |
-| `0x0400`–`0x0700` | `STATE_LIMB[0..192]` | RW | 193 words (`[16:0]` limb value); RW in `IDLE`, RO in `PAUSED`/`DONE` |
+| `0x0034` | `TABLE_WDATA` | RW | Word write data for selected table entry (auto-writes & increments when `TABLE_CMD.AUTO_INC_EN = 1`) |
+| `0x0038` | `TABLE_CMD` | RW | `[0]` Write strobe (W1P), `[1]` Mark tables valid/commit (W1P), `[2]` `AUTO_INC_EN` (RW sticky) |
+| `0x0400`–`0x07FC` | `STATE_LIMB[0..NUM_LIMBS-1]` | RW | `NUM_LIMBS` words (`[LIMB_BITS-1:0]`; `0x0400`–`0x0700` for 193 limbs); RW in `IDLE`, RO in `PAUSED`/`DONE` |
 
 ### 5.3 Host Checkpointing Flow (`sw/`)
 
