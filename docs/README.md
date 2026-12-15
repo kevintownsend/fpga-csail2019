@@ -4,10 +4,11 @@ This directory holds architecture specifications, hardware design notes, and ref
 
 ## Contents
 
-- [Architecture Specification](architecture.md) — Target platform, solver microarchitecture, AWS Shell interface, and verification plan.
+- [Architecture Specification](architecture.md) — Target platform (`XCVU47P` / AWS F2 Small Shell), 17-bit redundant limb `DSP48E2` mapping, multi-cycle squarer + 1-cycle-offset BRAM reduction microarchitecture, OCL AXI-Lite register map, and bring-up plan.
 
 ## References
 
-- **CSAIL 2019 Time-Lock Puzzle Specification** — _Placeholder: add link/notes to the official MIT CSAIL 2019 puzzle parameters ($n$, $W(0)$, $t = 2^{56}$)._
-- **FPGA Modular Squaring Architectures** — _Placeholder: add citations/notes for low-latency 3072-bit modular squaring and reduction papers (e.g., redundant/carry-save representations, Ozturk / Montgomery / Barrett variants)._
-- **AWS EC2 F2 & FPGA HDK Documentation** — _Placeholder: add references to the official `aws-fpga` F2 HDK shell interface, OCL AXI-Lite, and VU47P resource/SLR guidelines._
+- **MIT CSAIL 2019 Time-Lock Puzzle:** Ronald L. Rivest (May 2019), *CSAIL 2019 Time Capsule Crypto-Puzzle* — 3072-bit composite modulus $n$, $W(0) = 2$, $t = 2^{56}$ sequential squarings, and milestone puzzles $t = 2^k$ ($28 \le k < 56$).
+- **CSAIL 2019 FPGA Solver Architecture:** Sergey Gribok, Bogdan Pasca, and Martin Langhammer, *"CSAIL2019 Crypto-Puzzle Solver Architecture"*, ACM/SIGDA International Symposium on Field-Programmable Gate Arrays (FPGA 2023), DOI: `10.1145/3543622.3573184`.
+- **Low-Latency Redundant Modular Squaring (UltraScale+ Baseline):** Erdinç Öztürk, *"Design and Implementation of a Low-Latency Modular Multiplication Algorithm"* (IEEE TCAS-I / MIT VDF Day 2019), and the open-source UltraScale+ `vdf-fpga` reference (`supranational/vdf-fpga`).
+- **AWS EC2 F2 Hardware Development Kit (`aws-fpga`):** AWS F2 HDK documentation covering the `XCVU47P` device, `Small Shell` (`--mode small_shell`) vs. `XDMA Shell`, OCL AXI-Lite BAR0 interface, SLR floorplanning, and `AWS_CLK_GEN` clock recipes.
