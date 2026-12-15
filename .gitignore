@@ -1,0 +1,62 @@
+# AMD / Xilinx Vivado artifacts
+*.jou
+*.log
+*.str
+*.dcp
+*.bit
+*.ltx
+*.xsa
+.Xil/
+vivado*.backup.*
+*.cache/
+*.hw/
+*.ip_user_files/
+*.runs/
+*.sim/
+*.gen/
+
+# AWS HDK generated build outputs
+aws/*/build/checkpoints/
+aws/*/build/reports/
+aws/*/build/src_post_encryption/
+*.tar
+*.afi*
+
+# Simulation outputs
+*.vcd
+*.fst
+*.fsdb
+*.wlf
+*.ghw
+*.vpd
+xsim.dir/
+obj_dir/
+work/
+simv*
+csrc/
+ucli.key
+transcript
+*.pb
+*.wdb
+*.wcfg
+
+# Python and C/C++ build artifacts
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.o
+*.so
+*.a
+*.out
+sw/build/
+/build/
+
+# OS and editor files
+.DS_Store
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
