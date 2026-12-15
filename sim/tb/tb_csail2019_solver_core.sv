@@ -13,6 +13,9 @@
 `ifndef SIM_TABLE_CHUNK_W
 `define SIM_TABLE_CHUNK_W 8
 `endif
+`ifndef SIM_READ_PHASES
+`define SIM_READ_PHASES 1
+`endif
 `ifndef SIM_TABLE_ROM_MODE
 `define SIM_TABLE_ROM_MODE 0
 `endif
@@ -35,6 +38,7 @@ module tb_csail2019_solver_core;
   localparam int    REDUNDANT_BITS  = DEFAULT_REDUNDANT_BITS;
   localparam int    FOLD_FACTOR     = `SIM_FOLD_FACTOR;
   localparam int    TABLE_CHUNK_W   = `SIM_TABLE_CHUNK_W;
+  localparam int    READ_PHASES     = `SIM_READ_PHASES;
   localparam bit    TABLE_ROM_MODE  = `SIM_TABLE_ROM_MODE;
   localparam int    NUM_STEPS       = `SIM_NUM_STEPS;
   localparam string VEC_DIR         = `SIM_VEC_DIR;
@@ -52,7 +56,7 @@ module tb_csail2019_solver_core;
   localparam int WORDS_PER_ENTRY = (MOD_BITS + 31) / 32;
   localparam int WORD_IDX_W      = clog2_safe(WORDS_PER_ENTRY);
   localparam int LIMB_IDX_W      = clog2_safe(NUM_LIMBS);
-  localparam int CYC_PER_ITER    = (2 * FOLD_FACTOR) + 1;
+  localparam int CYC_PER_ITER    = (FOLD_FACTOR * (READ_PHASES + 3)) + 2;
 
   logic                        clk;
   logic                        rst_n;
@@ -103,6 +107,7 @@ module tb_csail2019_solver_core;
       .REDUNDANT_BITS (REDUNDANT_BITS),
       .FOLD_FACTOR    (FOLD_FACTOR),
       .TABLE_CHUNK_W  (TABLE_CHUNK_W),
+      .READ_PHASES    (READ_PHASES),
       .TABLE_ROM_MODE (TABLE_ROM_MODE),
       .MEM_DIR        (MEM_DIR)
   ) u_dut (

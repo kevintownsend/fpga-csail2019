@@ -4,11 +4,12 @@ set -euo pipefail
 SIM="verilator"
 PRESET="tiny128"
 ROM_MODE="0"
+READ_PHASES="1"
 STEPS="20"
 
 usage() {
   cat <<EOF
-Usage: $0 [--sim verilator|xsim] [--preset tiny128|small256] [--rom-mode 0|1] [--steps N]
+Usage: $0 [--sim verilator|xsim] [--preset tiny128|small256] [--rom-mode 0|1] [--read-phases N] [--steps N]
 EOF
   exit 1
 }
@@ -25,6 +26,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --rom-mode)
       ROM_MODE="$2"
+      shift 2
+      ;;
+    --read-phases)
+      READ_PHASES="$2"
       shift 2
       ;;
     --steps)
@@ -66,7 +71,7 @@ if [[ "${ROM_MODE}" != "0" && "${ROM_MODE}" != "1" ]]; then
   exit 1
 fi
 
-WORK_DIR="${REPO_ROOT}/work/sim_${PRESET}_m${ROM_MODE}_${SIM}"
+WORK_DIR="${REPO_ROOT}/work/sim_${PRESET}_m${ROM_MODE}_p${READ_PHASES}_${SIM}"
 VEC_DIR="${WORK_DIR}/vecs"
 MEM_DIR="${VEC_DIR}/tables"
 
@@ -86,6 +91,7 @@ cat > "${WORK_DIR}/sim_defines.svh" <<EOF
 \`define SIM_MOD_BITS       ${MOD_BITS}
 \`define SIM_FOLD_FACTOR    ${FOLD_FACTOR}
 \`define SIM_TABLE_CHUNK_W  ${TABLE_CHUNK_W}
+\`define SIM_READ_PHASES    ${READ_PHASES}
 \`define SIM_TABLE_ROM_MODE ${ROM_MODE}
 \`define SIM_NUM_STEPS      ${STEPS}
 \`define SIM_VEC_DIR        "${VEC_DIR}"
@@ -96,6 +102,7 @@ RTL_FILES=(
   "${REPO_ROOT}/rtl/include/csail2019_pkg.sv"
   "${REPO_ROOT}/rtl/primitives/limb_mul_dsp48.sv"
   "${REPO_ROOT}/rtl/primitives/col_compressor.sv"
+  "${REPO_ROOT}/rtl/primitives/tdp_ram_slice.sv"
   "${REPO_ROOT}/rtl/primitives/reduction_table_bank.sv"
   "${REPO_ROOT}/rtl/core/squarer_slice.sv"
   "${REPO_ROOT}/rtl/core/horner_reducer.sv"

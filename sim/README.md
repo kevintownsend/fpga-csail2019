@@ -14,14 +14,15 @@ Self-checking SystemVerilog simulation environment verifying [`rtl/`](../rtl/REA
 
 ```bash
 # Verilator (default: tiny128, runtime-loadable BRAM mode TABLE_ROM_MODE=0)
-./sim/scripts/run_sim.sh --sim verilator --preset tiny128 --rom-mode 0
+./sim/scripts/run_sim.sh --sim verilator --preset tiny128 --rom-mode 0 --read-phases 1
 
-# Verilator with compile-time ROM mode (TABLE_ROM_MODE=1)
-./sim/scripts/run_sim.sh --sim verilator --preset tiny128 --rom-mode 1
+# Verilator with compile-time ROM mode (TABLE_ROM_MODE=1) and multi-phase TDP reads
+./sim/scripts/run_sim.sh --sim verilator --preset tiny128 --rom-mode 1 --read-phases 1
+./sim/scripts/run_sim.sh --sim verilator --preset tiny128 --rom-mode 0 --read-phases 2
 
 # Verilator 256-bit (c=9 chunk geometry matching 3072-bit)
-./sim/scripts/run_sim.sh --sim verilator --preset small256 --rom-mode 0
+./sim/scripts/run_sim.sh --sim verilator --preset small256 --rom-mode 0 --read-phases 2
 
 # AMD Vivado xsim
-./sim/scripts/run_sim.sh --sim xsim --preset tiny128 --rom-mode 0
+./sim/scripts/run_sim.sh --sim xsim --preset small256 --rom-mode 0 --read-phases 1
 ```

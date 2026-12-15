@@ -1,12 +1,13 @@
 `timescale 1ns/1ps
 // Top-level portable CSAIL 2019 multi-cycle modular squaring solver core.
-// Executes one modular squaring every (2 * FOLD_FACTOR + 1) clock cycles.
+// Executes one modular squaring every FOLD_FACTOR * (READ_PHASES + 3) + 2 clock cycles.
 module csail2019_solver_core #(
     parameter int    MOD_BITS        = csail2019_pkg::DEFAULT_MOD_BITS,
     parameter int    LIMB_W          = csail2019_pkg::DEFAULT_LIMB_W,
     parameter int    REDUNDANT_BITS  = csail2019_pkg::DEFAULT_REDUNDANT_BITS,
     parameter int    FOLD_FACTOR     = csail2019_pkg::DEFAULT_FOLD_FACTOR,
     parameter int    TABLE_CHUNK_W   = csail2019_pkg::DEFAULT_TABLE_CHUNK_W,
+    parameter int    READ_PHASES     = csail2019_pkg::DEFAULT_READ_PHASES,
     parameter bit    TABLE_ROM_MODE  = 1'b0,
     parameter string MEM_DIR         = ".",
     parameter int    BASE_LIMBS      = MOD_BITS / LIMB_W,
@@ -22,44 +23,52 @@ module csail2019_solver_core #(
     parameter int    WORD_IDX_W      = csail2019_pkg::clog2_safe(WORDS_PER_ENTRY),
     parameter int    LIMB_IDX_W      = csail2019_pkg::clog2_safe(NUM_LIMBS)
 ) (
-    input  logic                        clk,
-    input  logic                        rst_n,
+    input  logic                         clk,
+    input  logic                         rst_n,
     // Control pulses & configuration
-    input  logic                        start,
-    input  logic                        pause_req,
-    input  logic                        resume,
-    input  logic                        soft_reset,
-    input  logic [63:0]                 target_iter,
-    input  logic [63:0]                 chkpt_interval,
+    input  logic                         start,
+    input  logic                         pause_req,
+    input  logic                         resume,
+    input  logic                         soft_reset,
+    input  logic [63:0]                  target_iter,
+    input  logic [63:0]                  chkpt_interval,
     // State limb register bank access (RW in IDLE, RO in PAUSED/DONE)
-    input  logic                        state_wr_en,
-    input  logic [LIMB_IDX_W-1:0]       state_wr_idx,
-    input  logic [LIMB_BITS-1:0]        state_wr_data,
-    input  logic [LIMB_IDX_W-1:0]       state_rd_idx,
-    output logic [LIMB_BITS-1:0]        state_rd_data,
+    input  logic                         state_wr_en,
+    input  logic [LIMB_IDX_W-1:0]        state_wr_idx,
+    input  logic [LIMB_BITS-1:0]         state_wr_data,
+    input  logic [LIMB_IDX_W-1:0]        state_rd_idx,
+    output logic [LIMB_BITS-1:0]         state_rd_data,
     // Runtime reduction table loader (used when TABLE_ROM_MODE == 0)
-    input  logic                        tbl_wr_en,
-    input  logic [TBL_SEL_W-1:0]        tbl_wr_sel,
-    input  logic [ADDR_W-1:0]           tbl_wr_addr,
-    input  logic [WORD_IDX_W-1:0]       tbl_wr_word_idx,
-    input  logic [31:0]                 tbl_wr_data,
+    input  logic                         tbl_wr_en,
+    input  logic [TBL_SEL_W-1:0]         tbl_wr_sel,
+    input  logic [ADDR_W-1:0]            tbl_wr_addr,
+    input  logic [WORD_IDX_W-1:0]        tbl_wr_word_idx,
+    input  logic [31:0]                  tbl_wr_data,
     // Status outputs
     output csail2019_pkg::solver_state_e state,
-    output logic [63:0]                 curr_iter,
-    output logic                        iter_done_pulse
+    output logic [63:0]                  curr_iter,
+    output logic                         iter_done_pulse
 );
 
   import csail2019_pkg::*;
 
-  localparam int S_LIMB_W   = LIMB_W + 2;
-  localparam int SLICE_W    = clog2_safe(FOLD_FACTOR);
-  localparam int D0_W       = clog2_safe(BASE_LIMBS);
-  localparam int STEP_MAX   = 2 * FOLD_FACTOR;
-  localparam int STEP_W     = clog2_safe(STEP_MAX + 1);
-  localparam int LO_IDX_W   = clog2_safe(WINDOW_LIMBS + 2);
+  typedef enum logic [1:0] {
+    PH_S0_1   = 2'd0,
+    PH_S0_2   = 2'd1,
+    PH_HORNER = 2'd2
+  } iter_phase_e;
+
+  localparam int S_LIMB_W = LIMB_W + 2;
+  localparam int SLICE_W  = clog2_safe(FOLD_FACTOR);
+  localparam int PHASE_W  = clog2_safe(READ_PHASES);
+  localparam int SUB_W    = clog2_safe(READ_PHASES + 3);
+  localparam int D0_W     = clog2_safe(BASE_LIMBS);
+  localparam int LO_IDX_W = clog2_safe(WINDOW_LIMBS + 2);
 
   solver_state_e                          fsm_state_q;
-  logic [STEP_W-1:0]                      step_q;
+  iter_phase_e                            iter_phase_q;
+  logic [SLICE_W-1:0]                     m_q;
+  logic [SUB_W-1:0]                       sub_q;
   logic [63:0]                            curr_iter_q;
   logic [63:0]                            chkpt_rem_q;
   logic                                   iter_done_q;
@@ -69,17 +78,23 @@ module csail2019_solver_core #(
   logic [BASE_LIMBS-1:0][S_LIMB_W-1:0]    x_lo_next;
   logic [1:0][S_LIMB_W-1:0]               lo_spill_q;
 
-  logic                                   sq_en;
+  logic                                   sq_en_s1;
+  logic                                   sq_en_s2;
   logic [SLICE_W-1:0]                     sq_slice_m;
   logic [D0_W-1:0]                        sq_d0_q;
   logic [REDUCE_LIMBS-1:0][S_LIMB_W-1:0]  sq_hi_q;
   logic [WINDOW_LIMBS+1:0][S_LIMB_W-1:0]  sq_lo_q;
 
   logic                                   red_rd_en;
-  logic                                   red_acc_en;
+  logic                                   red_oreg_en;
+  logic [PHASE_W-1:0]                     red_rd_phase;
+  logic                                   red_acc_sum_en;
+  logic [PHASE_W-1:0]                     red_acc_phase;
+  logic                                   red_acc_norm_en;
   logic                                   red_acc_clr;
   logic                                   red_is_last;
   logic                                   x_lo_acc_en;
+  logic                                   iter_complete;
   logic [NUM_LIMBS-1:0][LIMB_BITS-1:0]    red_acc_q;
   logic [NUM_LIMBS-1:0][LIMB_BITS-1:0]    red_next_acc;
 
@@ -88,7 +103,6 @@ module csail2019_solver_core #(
   assign iter_done_pulse = iter_done_q;
   assign state_rd_data   = (int'(state_rd_idx) < NUM_LIMBS) ? state_q[state_rd_idx] : '0;
 
-  //Unused read port signal warning suppression when red_acc_q is observed internally.
   logic _unused_acc_q;
   assign _unused_acc_q = &{1'b0, red_acc_q[0][0]};
 
@@ -107,7 +121,8 @@ module csail2019_solver_core #(
   ) u_squarer (
       .clk        (clk),
       .rst_n      (rst_n),
-      .en         (sq_en),
+      .en_s1      (sq_en_s1),
+      .en_s2      (sq_en_s2),
       .slice_m    (sq_slice_m),
       .limbs_in   (state_q),
       .d0_q       (sq_d0_q),
@@ -121,6 +136,7 @@ module csail2019_solver_core #(
       .REDUNDANT_BITS  (REDUNDANT_BITS),
       .FOLD_FACTOR     (FOLD_FACTOR),
       .TABLE_CHUNK_W   (TABLE_CHUNK_W),
+      .READ_PHASES     (READ_PHASES),
       .TABLE_ROM_MODE  (TABLE_ROM_MODE),
       .MEM_DIR         (MEM_DIR),
       .BASE_LIMBS      (BASE_LIMBS),
@@ -139,7 +155,11 @@ module csail2019_solver_core #(
       .clk             (clk),
       .rst_n           (rst_n),
       .rd_en           (red_rd_en),
-      .acc_en          (red_acc_en),
+      .oreg_en         (red_oreg_en),
+      .rd_phase        (red_rd_phase),
+      .acc_sum_en      (red_acc_sum_en),
+      .acc_phase       (red_acc_phase),
+      .acc_norm_en     (red_acc_norm_en),
       .acc_clr         (red_acc_clr),
       .is_last         (red_is_last),
       .hi_limbs        (sq_hi_q),
@@ -154,47 +174,83 @@ module csail2019_solver_core #(
       .next_acc_comb   (red_next_acc)
   );
 
-  // Schedule decoder for the (2 * FOLD_FACTOR + 1)-cycle squaring loop.
+  // Schedule decoder for the (FOLD_FACTOR * (READ_PHASES + 3) + 2)-cycle loop.
   always_comb begin
-    int step_i;
-    int m_idx;
-
-    step_i      = int'(step_q);
-    m_idx       = 0;
-    sq_en       = 1'b0;
-    sq_slice_m  = '0;
-    red_rd_en   = 1'b0;
-    red_acc_en  = 1'b0;
-    red_acc_clr = 1'b0;
-    red_is_last = 1'b0;
-    x_lo_acc_en = 1'b0;
+    sq_en_s1        = 1'b0;
+    sq_en_s2        = 1'b0;
+    sq_slice_m      = '0;
+    red_rd_en       = 1'b0;
+    red_oreg_en     = 1'b0;
+    red_rd_phase    = '0;
+    red_acc_sum_en  = 1'b0;
+    red_acc_phase   = '0;
+    red_acc_norm_en = 1'b0;
+    red_acc_clr     = 1'b0;
+    red_is_last     = 1'b0;
+    x_lo_acc_en     = 1'b0;
+    iter_complete   = 1'b0;
 
     if (soft_reset) begin
       red_acc_clr = 1'b1;
     end else if ((fsm_state_q == STATE_IDLE || fsm_state_q == STATE_DONE) && start) begin
       red_acc_clr = 1'b1;
     end else if (fsm_state_q == STATE_RUN) begin
-      if (step_i == 0) begin
-        sq_en      = 1'b1;
-        sq_slice_m = '0;
-      end else if (step_i[0] == 1'b1) begin
-        // Odd cycles: 2*m + 1 -> R_m_RD and accumulate L_m into x_lo_q / lo_spill_q.
-        m_idx       = (step_i - 1) >> 1;
-        red_rd_en   = 1'b1;
-        red_is_last = (m_idx == (FOLD_FACTOR - 1));
-        x_lo_acc_en = 1'b1;
-      end else begin
-        // Even cycles > 0: 2*m + 2 -> R_m_ACC and overlapped S_{m+1}.
-        m_idx = (step_i - 2) >> 1;
-        if (m_idx < (FOLD_FACTOR - 1)) begin
-          red_acc_en = 1'b1;
-          sq_en      = 1'b1;
-          sq_slice_m = SLICE_W'(m_idx + 1);
-        end else begin
-          // Final cycle of iteration (step == 2*M): clear accumulator for next iteration.
-          red_acc_clr = 1'b1;
+      case (iter_phase_q)
+        PH_S0_1: begin
+          sq_en_s1   = 1'b1;
+          sq_slice_m = '0;
         end
-      end
+
+        PH_S0_2: begin
+          sq_en_s2 = 1'b1;
+        end
+
+        PH_HORNER: begin
+          red_is_last = (m_q == SLICE_W'(FOLD_FACTOR - 1));
+
+          if (sub_q < SUB_W'(READ_PHASES)) begin
+            red_rd_en    = 1'b1;
+            red_rd_phase = sub_q[PHASE_W-1:0];
+            if (sub_q == '0) begin
+              x_lo_acc_en = 1'b1;
+            end
+          end
+
+          if ((sub_q >= SUB_W'(1)) && (sub_q <= SUB_W'(READ_PHASES))) begin
+            red_oreg_en = 1'b1;
+          end
+
+          if ((sub_q >= SUB_W'(2)) && (sub_q <= SUB_W'(READ_PHASES + 1))) begin
+            logic [SUB_W-1:0] acc_sub;
+            acc_sub        = sub_q - SUB_W'(2);
+            red_acc_sum_en = 1'b1;
+            red_acc_phase  = acc_sub[PHASE_W-1:0];
+          end
+
+          if (sub_q == SUB_W'(READ_PHASES + 2)) begin
+            if (red_is_last) begin
+              red_acc_clr   = 1'b1;
+              iter_complete = 1'b1;
+            end else begin
+              red_acc_norm_en = 1'b1;
+            end
+          end
+
+          // Overlapped next squarer slice m_q + 1.
+          if (!red_is_last) begin
+            if (sub_q == SUB_W'(READ_PHASES + 1)) begin
+              sq_en_s1   = 1'b1;
+              sq_slice_m = m_q + SLICE_W'(1);
+            end
+            if (sub_q == SUB_W'(READ_PHASES + 2)) begin
+              sq_en_s2 = 1'b1;
+            end
+          end
+        end
+
+        default: begin
+        end
+      endcase
     end
   end
 
@@ -213,22 +269,26 @@ module csail2019_solver_core #(
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      fsm_state_q <= STATE_IDLE;
-      step_q      <= '0;
-      curr_iter_q <= 64'd0;
-      chkpt_rem_q <= 64'd0;
-      iter_done_q <= 1'b0;
-      state_q     <= '0;
-      x_lo_q      <= '0;
-      lo_spill_q  <= '0;
+      fsm_state_q  <= STATE_IDLE;
+      iter_phase_q <= PH_S0_1;
+      m_q          <= '0;
+      sub_q        <= '0;
+      curr_iter_q  <= 64'd0;
+      chkpt_rem_q  <= 64'd0;
+      iter_done_q  <= 1'b0;
+      state_q      <= '0;
+      x_lo_q       <= '0;
+      lo_spill_q   <= '0;
     end else if (soft_reset) begin
-      fsm_state_q <= STATE_IDLE;
-      step_q      <= '0;
-      curr_iter_q <= 64'd0;
-      chkpt_rem_q <= 64'd0;
-      iter_done_q <= 1'b0;
-      x_lo_q      <= '0;
-      lo_spill_q  <= '0;
+      fsm_state_q  <= STATE_IDLE;
+      iter_phase_q <= PH_S0_1;
+      m_q          <= '0;
+      sub_q        <= '0;
+      curr_iter_q  <= 64'd0;
+      chkpt_rem_q  <= 64'd0;
+      iter_done_q  <= 1'b0;
+      x_lo_q       <= '0;
+      lo_spill_q   <= '0;
     end else begin
       iter_done_q <= 1'b0;
 
@@ -238,11 +298,13 @@ module csail2019_solver_core #(
             state_q[state_wr_idx] <= state_wr_data;
           end
           if (start) begin
-            curr_iter_q <= 64'd0;
-            chkpt_rem_q <= chkpt_interval;
-            x_lo_q      <= '0;
-            lo_spill_q  <= '0;
-            step_q      <= '0;
+            curr_iter_q  <= 64'd0;
+            chkpt_rem_q  <= chkpt_interval;
+            x_lo_q       <= '0;
+            lo_spill_q   <= '0;
+            iter_phase_q <= PH_S0_1;
+            m_q          <= '0;
+            sub_q        <= '0;
             if (target_iter == 64'd0) begin
               fsm_state_q <= STATE_DONE;
             end else begin
@@ -260,45 +322,71 @@ module csail2019_solver_core #(
             end
           end
 
-          if (step_q == STEP_W'(STEP_MAX)) begin
-            // Complete iteration: latch final reduced limbs into state_q and reset window accumulators.
-            state_q     <= red_next_acc;
-            x_lo_q      <= '0;
-            lo_spill_q  <= '0;
-            curr_iter_q <= curr_iter_q + 64'd1;
-            iter_done_q <= 1'b1;
-            step_q      <= '0;
-
-            if ((curr_iter_q + 64'd1) >= target_iter) begin
-              fsm_state_q <= STATE_DONE;
-            end else if (pause_req || ((chkpt_interval != 64'd0) && (chkpt_rem_q <= 64'd1))) begin
-              fsm_state_q <= STATE_PAUSED;
-              chkpt_rem_q <= chkpt_interval;
-            end else if (chkpt_interval != 64'd0) begin
-              chkpt_rem_q <= chkpt_rem_q - 64'd1;
+          case (iter_phase_q)
+            PH_S0_1: begin
+              iter_phase_q <= PH_S0_2;
             end
-          end else begin
-            step_q <= step_q + STEP_W'(1);
-          end
+
+            PH_S0_2: begin
+              iter_phase_q <= PH_HORNER;
+              m_q          <= '0;
+              sub_q        <= '0;
+            end
+
+            PH_HORNER: begin
+              if (iter_complete) begin
+                state_q      <= red_next_acc;
+                x_lo_q       <= '0;
+                lo_spill_q   <= '0;
+                curr_iter_q  <= curr_iter_q + 64'd1;
+                iter_done_q  <= 1'b1;
+                iter_phase_q <= PH_S0_1;
+                m_q          <= '0;
+                sub_q        <= '0;
+
+                if ((curr_iter_q + 64'd1) >= target_iter) begin
+                  fsm_state_q <= STATE_DONE;
+                end else if (pause_req || ((chkpt_interval != 64'd0) && (chkpt_rem_q <= 64'd1))) begin
+                  fsm_state_q <= STATE_PAUSED;
+                  chkpt_rem_q <= chkpt_interval;
+                end else if (chkpt_interval != 64'd0) begin
+                  chkpt_rem_q <= chkpt_rem_q - 64'd1;
+                end
+              end else if (sub_q == SUB_W'(READ_PHASES + 2)) begin
+                sub_q <= '0;
+                m_q   <= m_q + SLICE_W'(1);
+              end else begin
+                sub_q <= sub_q + SUB_W'(1);
+              end
+            end
+
+            default: begin
+              iter_phase_q <= PH_S0_1;
+            end
+          endcase
         end
 
         STATE_PAUSED: begin
           if (resume) begin
-            step_q      <= '0;
-            x_lo_q      <= '0;
-            lo_spill_q  <= '0;
-            chkpt_rem_q <= chkpt_interval;
-            fsm_state_q <= STATE_RUN;
+            iter_phase_q <= PH_S0_1;
+            m_q          <= '0;
+            sub_q        <= '0;
+            x_lo_q       <= '0;
+            lo_spill_q   <= '0;
+            chkpt_rem_q  <= chkpt_interval;
+            fsm_state_q  <= STATE_RUN;
           end
         end
 
         STATE_DONE: begin
           if (start) begin
-            curr_iter_q <= 64'd0;
-            chkpt_rem_q <= chkpt_interval;
-            x_lo_q      <= '0;
-            lo_spill_q  <= '0;
-            step_q      <= '0;
+            curr_iter_q  <= 64'd0;
+            chkpt_rem_q  <= chkpt_interval;
+            x_lo_q       <= '0;
+            lo_spill_q   <= '0;
+            iter_phase_q <= PH_S0_1;
+            m_q          <= '0;
+            sub_q        <= '0;
             if (target_iter == 64'd0) begin
               fsm_state_q <= STATE_DONE;
             end else begin
