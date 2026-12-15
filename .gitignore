@@ -50,6 +50,7 @@ venv/
 *.so
 *.a
 *.out
+aws/*/software/runtime/test_csail2019*
 sw/build/
 /build/
 

@@ -13,7 +13,7 @@ AWS FPGA Hardware Development Kit (HDK) integration targeting **AWS EC2 F2** (`X
 - `build/constraints/` — AMD Vivado `.xdc` timing, clock, and SLR floorplanning/pblock constraints for VU47P (including [`ooc_clocks.xdc`](cl_csail2019/build/constraints/ooc_clocks.xdc)).
 - `build/scripts/` — Vivado out-of-context (OOC) benchmark scripts ([`ooc_synth.tcl`](cl_csail2019/build/scripts/ooc_synth.tcl), [`run_ooc.sh`](cl_csail2019/build/scripts/run_ooc.sh)).
 - `verif/` — Standalone AXI4-Lite OCL simulation suite ([`tb_csail2019_ocl_top.sv`](cl_csail2019/verif/tb/tb_csail2019_ocl_top.sv), [`run_ocl_sim.sh`](cl_csail2019/verif/scripts/run_ocl_sim.sh)) plus minimal compile/lint stubs under `verif/stubs/` for validating `cl_csail2019.sv` without `$HDK_DIR`.
-- `software/runtime/` — AWS HDK C/C++ runtime tests using `fpga_pci` / `fpga_mgmt` (upcoming).
+- `software/runtime/` — AWS F2 C BAR0 runtime library ([`csail2019_fpga_pci.h`](cl_csail2019/software/runtime/csail2019_fpga_pci.h), [`csail2019_fpga_pci.c`](cl_csail2019/software/runtime/csail2019_fpga_pci.c)) over `fpga_pci`/`fpga_mgmt`, bring-up CLI ([`test_csail2019.c`](cl_csail2019/software/runtime/test_csail2019.c)), and local `MOCK=1` shim (`Makefile`). Used directly by [`sw/`](../sw/README.md).
 
 Generated Vivado outputs (`checkpoints/`, `reports/`, `src_post_encryption/`) and `work/` benchmark/sim outputs are ignored via `.gitignore`.
 
