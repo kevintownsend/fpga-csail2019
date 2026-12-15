@@ -157,12 +157,21 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"Verified {args.steps} sequential squaring steps against pow(W, 2, n): OK")
 
+    adv_in = [cfg.limb_max] * cfg.num_limbs
+    adv_out = model.square_mod(adv_in)
+    assert isinstance(adv_out, list)
+    adv_ref = pow(model.limbs_to_int(adv_in), 2, modulus)
+    if model.canonicalize(adv_out) != adv_ref:
+        raise RuntimeError("Adversarial max-limb squaring mismatch")
+    adv_line = _format_limbs_hex(adv_out, cfg.limb_bits)
+
     if args.out_dir is not None:
         args.out_dir.mkdir(parents=True, exist_ok=True)
         (args.out_dir / "initial_state.hex").write_text(init_line + "\n", encoding="utf-8")
         (args.out_dir / "expected_states.hex").write_text(
             "\n".join(expected_lines) + "\n", encoding="utf-8"
         )
+        (args.out_dir / "adversarial_expected.hex").write_text(adv_line + "\n", encoding="utf-8")
         payload = {
             "preset": cfg.name,
             "is_synthetic_modulus": is_synthetic,

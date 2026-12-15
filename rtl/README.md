@@ -1,9 +1,16 @@
 # RTL (`rtl/`)
 
-Portable SystemVerilog RTL for the CSAIL 2019 modular squaring solver, decoupled from AWS-specific shell wrappers.
+Portable, synthesizable SystemVerilog RTL for the CSAIL 2019 multi-cycle modular squaring solver, decoupled from AWS F2 Shell wrappers.
 
-## Directory Layout
+## Module Hierarchy & Files
 
-- `include/` — Shared SystemVerilog packages (`.sv`), parameter definitions, and header files (`.svh`)
-- `core/` — Top-level solver pipeline, iteration controller, and modular reduction/squaring datapath
-- `primitives/` — Reusable arithmetic building blocks (e.g., wide adders, compressors, DSP48E2 wrappers, limb multipliers)
+- `include/`
+  - [`csail2019_pkg.sv`](include/csail2019_pkg.sv) — `solver_state_e`, default CSAIL 2019 parameters (`MOD_BITS=3072`, `LIMB_W=16`, `REDUNDANT_BITS=1`, `FOLD_FACTOR=6`, `TABLE_CHUNK_W=9`), and pure constant geometry/DSP-pairing functions.
+- `primitives/`
+  - [`limb_mul_dsp48.sv`](primitives/limb_mul_dsp48.sv) — 17-bit unsigned redundant-limb multiplier (`dbl ? 2 : 1`) mapped 1:1 to an AMD `DSP48E2` slice (`(* use_dsp = "yes" *)`).
+  - [`col_compressor.sv`](primitives/col_compressor.sv) — Parameterized combinational balanced binary adder tree.
+  - [`reduction_table_bank.sv`](primitives/reduction_table_bank.sv) — Shared Horner lookup table bank supporting runtime-loadable Simple Dual-Port RAM (`TABLE_ROM_MODE = 0`) and `$readmemh` ROM (`TABLE_ROM_MODE = 1`).
+- `core/`
+  - [`squarer_slice.sv`](core/squarer_slice.sv) — Parity-balanced symmetric column-paired multi-cycle squarer producing upper window $H_m$ and lower window $L_m$.
+  - [`horner_reducer.sv`](core/horner_reducer.sv) — 2-stage Horner window modular reducer (1-cycle synchronous table read + 1-cycle column compression & 1-limb carry re-normalization).
+  - [`csail2019_solver_core.sv`](core/csail2019_solver_core.sv) — Top-level solver integrating `squarer_slice`, `horner_reducer`, state/checkpoint registers, and the $(2M+1)$-cycle overlapped schedule FSM.

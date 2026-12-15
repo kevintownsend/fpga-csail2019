@@ -1,8 +1,27 @@
 # Simulation (`sim/`)
 
-Standalone simulation environment for verifying the portable SystemVerilog RTL in `rtl/`.
+Self-checking SystemVerilog simulation environment verifying [`rtl/`](../rtl/README.md) bit-for-bit against golden vectors from [`model/`](../model/README.md).
 
-## Directory Layout
+## Files
 
-- `tb/` — Unit and core SystemVerilog testbenches
-- `scripts/` — Simulator launch scripts and filelists (e.g., Vivado `xsim`, Verilator, or VCS/Questa)
+- [`tb/tb_csail2019_solver_core.sv`](tb/tb_csail2019_solver_core.sv) — Self-checking testbench verifying:
+  1. $N$-step sequential squaring (every redundant limb checked on every `iter_done_pulse`, plus exact $(2M+1)$ cycles/iteration latency).
+  2. Auto-checkpoint pause (`chkpt_interval`), state readback, and `resume` to completion.
+  3. Adversarial all-`limb_max` (`17'h1FFFF`) worst-case single-step contraction.
+- [`scripts/run_sim.sh`](scripts/run_sim.sh) — End-to-end vector generation + simulation runner supporting **Verilator** and **Vivado `xsim`**.
+
+## Running Simulations
+
+```bash
+# Verilator (default: tiny128, runtime-loadable BRAM mode TABLE_ROM_MODE=0)
+./sim/scripts/run_sim.sh --sim verilator --preset tiny128 --rom-mode 0
+
+# Verilator with compile-time ROM mode (TABLE_ROM_MODE=1)
+./sim/scripts/run_sim.sh --sim verilator --preset tiny128 --rom-mode 1
+
+# Verilator 256-bit (c=9 chunk geometry matching 3072-bit)
+./sim/scripts/run_sim.sh --sim verilator --preset small256 --rom-mode 0
+
+# AMD Vivado xsim
+./sim/scripts/run_sim.sh --sim xsim --preset tiny128 --rom-mode 0
+```
