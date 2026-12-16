@@ -13,6 +13,7 @@ array set opts {
   clk_period  4.0
   threads     4
   do_impl     0
+  use_f2_xdc  0
   out_dir     .
   repo_root   .
 }
@@ -93,6 +94,10 @@ create_clock -name clk -period $opts(clk_period) [get_ports clk]
 if {[llength [get_ports -quiet rst_n]] > 0} {
   set_false_path -from [get_ports rst_n]
 }
+if {$opts(use_f2_xdc) == 1} {
+  read_xdc [file join $opts(repo_root) aws cl_csail2019 build constraints cl_synth_user.xdc]
+  read_xdc [file join $opts(repo_root) aws cl_csail2019 build constraints cl_timing_user.xdc]
+}
 
 report_utilization -file [file join $rpt_dir util_synth.rpt]
 report_utilization -hierarchical -hierarchical_depth 3 -file [file join $rpt_dir util_hier_synth.rpt]
@@ -125,10 +130,26 @@ print_ooc_summary "SYNTH" $opts(clk_period)
 
 if {$opts(do_impl) == 1} {
   opt_design
+  if {$opts(use_f2_xdc) == 1} {
+    if {$opts(mod_bits) == 3072} {
+      read_xdc [file join $opts(repo_root) aws cl_csail2019 build constraints small_shell_cl_pnr_user.xdc]
+    } else {
+      read_xdc [file join $opts(repo_root) aws cl_csail2019 build constraints ooc_small256_slr_pnr.xdc]
+    }
+  }
   place_design
   route_design
   report_utilization -file [file join $rpt_dir util_impl.rpt]
   report_utilization -hierarchical -hierarchical_depth 3 -file [file join $rpt_dir util_hier_impl.rpt]
+  if {$opts(use_f2_xdc) == 1} {
+    set f2_pbs [get_pblocks -quiet pblock_CL_SLR*]
+    foreach pb $f2_pbs {
+      set pb_name [get_property NAME $pb]
+      set pb_cells [llength [get_cells -quiet -of_objects $pb]]
+      puts "PBLOCK $pb_name CELLS=$pb_cells"
+      report_utilization -pblocks $pb -file [file join $rpt_dir "pblock_${pb_name}_impl.rpt"]
+    }
+  }
   report_timing_summary -delay_type max -max_paths 10 -file [file join $rpt_dir timing_impl.rpt]
   write_checkpoint -force [file join $opts(out_dir) routed.dcp]
   print_ooc_summary "IMPL" $opts(clk_period)
