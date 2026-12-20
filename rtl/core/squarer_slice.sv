@@ -57,17 +57,13 @@ module squarer_slice #(
   endgenerate
 
   always_ff @(posedge clk) begin
-    if (!rst_n) begin
-      d0_s1_q <= '0;
-    end else if (en_s1) begin
+    if (en_s1) begin
       d0_s1_q <= cand_d0[slice_m];
     end
   end
 
   always_ff @(posedge clk) begin
-    if (!rst_n) begin
-      d0_s2_q <= '0;
-    end else if (en_s2) begin
+    if (en_s2) begin
       d0_s2_q <= d0_s1_q;
     end
   end
@@ -88,10 +84,7 @@ module squarer_slice #(
       logic [T_DSPS-1:0][PROD_W-1:0] hi_prods;
 
       always_ff @(posedge clk) begin
-        if (!rst_n) begin
-          is_lo_s1_q <= '0;
-          is_hi_s1_q <= '0;
-        end else if (en_s1) begin
+        if (en_s1) begin
           is_lo_s1_q <= is_lo_comb;
           is_hi_s1_q <= is_hi_comb;
         end
@@ -206,9 +199,7 @@ module squarer_slice #(
   );
 
   always_ff @(posedge clk) begin
-    if (!rst_n) begin
-      top_prod_s2_q <= '0;
-    end else if (en_s2) begin
+    if (en_s2) begin
       top_prod_s2_q <= top_prod;
     end
   end

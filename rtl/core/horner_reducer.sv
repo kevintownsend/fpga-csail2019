@@ -106,11 +106,7 @@ module horner_reducer #(
   end
 
   always_ff @(posedge clk) begin
-    if (!rst_n) begin
-      a_lo_q    <= '0;
-      is_last_q <= 1'b0;
-      vp_m_q    <= '0;
-    end else if (rd_en && (rd_phase == '0)) begin
+    if (rd_en && (rd_phase == '0)) begin
       a_lo_q    <= a_lo_comb;
       is_last_q <= is_last;
       vp_m_q    <= vp_m;

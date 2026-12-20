@@ -74,11 +74,11 @@ module csail2019_solver_core #(
   logic [63:0]                            chkpt_rem_q;
   logic                                   iter_done_q;
 
-  (* keep = "true", equivalent_register_removal = "no" *)
+  (* equivalent_register_removal = "no" *)
   logic [NUM_LIMBS-1:0][LIMB_BITS-1:0]    state_slr0_q;
-  (* keep = "true", equivalent_register_removal = "no" *)
+  (* equivalent_register_removal = "no" *)
   logic [NUM_LIMBS-1:0][LIMB_BITS-1:0]    state_slr1_q;
-  (* keep = "true", equivalent_register_removal = "no" *)
+  (* equivalent_register_removal = "no" *)
   logic [NUM_LIMBS-1:0][LIMB_BITS-1:0]    state_slr2_q;
   logic [BASE_LIMBS-1:0][S_LIMB_W-1:0]    x_lo_q;
   logic [BASE_LIMBS-1:0][S_LIMB_W-1:0]    x_lo_next;

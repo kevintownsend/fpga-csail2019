@@ -28,10 +28,11 @@ module limb_mul_dsp48 #(
 
   generate
     if (REGISTERED) begin : gen_reg
+      logic _unused_rst;
+      assign _unused_rst = &{1'b0, rst_n};
+
       always_ff @(posedge clk) begin
-        if (!rst_n) begin
-          prod <= '0;
-        end else if (en) begin
+        if (en) begin
           prod <= mul_comb;
         end
       end

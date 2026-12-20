@@ -71,7 +71,6 @@ module csail2019_ocl_top #(
   logic                         core_iter_done_pulse;
   logic                         tables_loaded;
   logic                         iter_hb_q;
-  (* keep = "true", max_fanout = 128 *)
   logic                         rst_n_core_q;
 
   always_ff @(posedge clk) begin
