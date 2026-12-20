@@ -7,13 +7,13 @@ AWS FPGA Hardware Development Kit (HDK) integration targeting **AWS EC2 F2** (`x
 `aws/cl_csail2019/` follows the standard AWS HDK Custom Logic (`CL_DIR`) directory convention:
 
 - `design/` — AWS F2 Custom Logic wrapper and portable OCL register subsystem (referencing `../../rtl/` directly):
-  - [`cl_csail2019.sv`](cl_csail2019/design/cl_csail2019.sv) — AWS F2 Small Shell top-level (`cl_ports.vh`, unused interface tie-off templates, `cl_sh_id0`/`cl_sh_id1`, 2-FF `rst_main_n` synchronizer, `cl_sh_status_vled`).
+  - [`cl_csail2019.sv`](cl_csail2019/design/cl_csail2019.sv) — AWS F2 Small Shell top-level (`cl_ports.vh`, unused interface tie-offs, `cl_sh_id0`/`cl_sh_id1`, 2-FF `rst_main_n_sync` synchronizer, `cl_sh_status_vled`).
   - [`cl_csail2019_defines.vh`](cl_csail2019/design/cl_csail2019_defines.vh) & [`cl_id_defines.vh`](cl_csail2019/design/cl_id_defines.vh) — `CL_NAME`, solver parameter macros, and PCI Vendor/Device ID defines.
-  - [`csail2019_ocl_top.sv`](cl_csail2019/design/csail2019_ocl_top.sv) & [`csail2019_ocl_regs.sv`](cl_csail2019/design/csail2019_ocl_regs.sv) — Portable 32-bit AXI4-Lite BAR0 slave register bank and solver core wrapper (cleanly decoupled from `cl_ports.vh` for standalone sim & OOC synthesis).
+  - [`csail2019_ocl_top.sv`](cl_csail2019/design/csail2019_ocl_top.sv) & [`csail2019_ocl_regs.sv`](cl_csail2019/design/csail2019_ocl_regs.sv) — Portable 32-bit AXI4-Lite BAR0 slave register bank (with registered 1-cycle `core_start`/`core_resume`/`core_soft_reset` pulses) and solver core wrapper with kept `rst_n_core_q` synchronous reset fanout (cleanly decoupled from `cl_ports.vh` for standalone sim & OOC synthesis).
 - `build/constraints/` — AMD Vivado `.xdc` constraints for `XCVU47P`:
   - [`cl_synth_user.xdc`](cl_csail2019/build/constraints/cl_synth_user.xdc) — Synchronizer `ASYNC_REG` / `SHREG_EXTRACT` synthesis properties (preserves `DSP48E2` `PREG` and `URAM288` `OREG` packing).
   - [`cl_timing_user.xdc`](cl_csail2019/build/constraints/cl_timing_user.xdc) — Async reset synchronizer and diagnostic virtual LED/DIP false-path exceptions.
-  - [`small_shell_cl_pnr_user.xdc`](cl_csail2019/build/constraints/small_shell_cl_pnr_user.xdc) — Production 3072-bit pure-XDC multi-SLR spatial bit-slice `pblock` floorplan co-locating squarer tiles, column compressors, per-column registers (`partial_col_q`/`acc_q`/`x_lo_q`), and 72-bit URAM slices across `SLR0`/`SLR1`/`SLR2`.
+  - [`small_shell_cl_pnr_user.xdc`](cl_csail2019/build/constraints/small_shell_cl_pnr_user.xdc) — Production 3072-bit pure-XDC multi-SLR URAM-aligned bit-slice `pblock` floorplan anchoring hierarchical modules (`u_col_sum`, `u_lo_sum`, `u_hi_sum`, `u_mul`), per-column registers (`partial_col_q`/`acc_q`/`x_lo_q`), per-SLR replicated `state_slr*_q` banks, and 72-bit `URAM288` slices across `SLR0`/`SLR1`/`SLR2`.
   - [`ooc_small256_slr_pnr.xdc`](cl_csail2019/build/constraints/ooc_small256_slr_pnr.xdc) — Single-SLR (`SLR1`) pure-XDC floorplan for `small256` local OOC P&R verification (avoids artificial cross-SLR SLL hops on small cores).
   - [`ooc_clocks.xdc`](cl_csail2019/build/constraints/ooc_clocks.xdc) — Standalone clock constraint for OOC benchmarks.
 - `build/scripts/` — AWS F2 HDK DCP build flow & local Vivado OOC benchmarks:
@@ -32,9 +32,9 @@ Rather than splitting `reduction_table_bank` by bank index (which creates excess
 
 | Pblock | Clock Regions | Capacity (`DSP48E2` / `URAM288`) | Assigned CSAIL 2019 Modules (`3072b, M=6, p=2` Example) |
 | --- | --- | --- | --- |
-| `pblock_CL_SLR0` | Non-static Small Shell CRs & partial-CR bounds in `SLR0` | `2,880` / `320` (SLR total) | Lower URAM slices `0..14` (`270 URAM288`), columns `0..63`, squarer tiles `0..10` |
-| `pblock_CL_SLR1` | Non-static Small Shell CRs & partial-CR bounds in `SLR1` (`SNAPPING_MODE ON`) | `3,072` / `320` (SLR total) | `u_ocl_regs` (Small Shell OCL), middle URAM slices `15..28` (`252 URAM288`), columns `64..127`, tiles `11..20` |
-| `pblock_CL_SLR2` | `CLOCKREGION_X0Y8:CLOCKREGION_X7Y11` | `3,072` / `320` | Upper URAM slices `29..42` (`252 URAM288`), columns `128..191`, tiles `21..31` (freed by `--mode small_shell`) |
+| `pblock_CL_SLR0` | Non-static Small Shell CRs & partial-CR bounds in `SLR0` | `2,880` / `320` (SLR total) | Lower URAM slices `0..14` (`270 URAM288`), `gen_col[0..67]`, `gen_tile[0..10]`, `state_slr0_q` |
+| `pblock_CL_SLR1` | Non-static Small Shell CRs & partial-CR bounds in `SLR1` (`SNAPPING_MODE ON`) | `3,072` / `320` (SLR total) | `u_ocl_regs` (Small Shell OCL), middle URAM slices `15..28` (`252 URAM288`), `gen_col[68..129]`, `gen_tile[11..20]`, `state_slr1_q` |
+| `pblock_CL_SLR2` | `CLOCKREGION_X0Y8:CLOCKREGION_X7Y11` | `3,072` / `320` (SLR total) | Upper URAM slices `29..42` (`252 URAM288`), `gen_col[130..191]`, `gen_tile[21..31]` + `u_top_mul`, `state_slr2_q` (freed by `--mode small_shell`) |
 
 ### Clocking (`clk_main_a0` vs Optional `AWS_CLK_GEN`)
 

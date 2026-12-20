@@ -4,7 +4,7 @@ This directory holds architecture specifications, hardware design notes, and ref
 
 ## Contents
 
-- [Architecture Specification](architecture.md) — Target platform (`XCVU47P` / AWS F2 Small Shell), 17-bit redundant limb `DSP48E2` mapping, multi-cycle squarer + 1-cycle-offset BRAM reduction microarchitecture, OCL AXI-Lite register map, and bring-up plan.
+- [Architecture Specification](architecture.md) — Target platform (`XCVU47P` / AWS F2 Small Shell), 17-bit redundant limb `PREG=1` `DSP48E2` mapping, 3-stage pipelined squarer + 2-stage pipelined column compressors, `774 URAM288` TDP table banks, per-SLR state replication, 3-SLR Small Shell floorplan, OCL AXI-Lite register map, and bring-up status.
 - [Playbook: AWS F2 Bitfile Creation](playbook_bitfile_creation_on_aws.md) — End-to-end steps to launch an AWS FPGA Developer AMI EC2 instance, clone the repo, build the Small Shell DCP, and register an AFI/AGFI.
 - [Playbook: Running on AWS F2](playbook_run_on_f2.md) — End-to-end steps to launch an `f2.6xlarge` instance, build `libcsail2019_pci.so`, load the AGFI, verify hardware correctness, and run checkpointed CSAIL 2019 workloads.
 

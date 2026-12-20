@@ -1,6 +1,6 @@
 # Architecture Specification
 
-> **Status:** Baseline v0.1 Architecture Specification — Core architectural choices are locked below. Exact BRAM chunk width $c$, internal pipeline stage depth, and the final folding factor $M \in \{4, 6\}$ will be finalized after golden-model proof and Vivado out-of-context (OOC) timing/utilization runs on `xcvu47p`.
+> **Status:** v1.0 Implemented Architecture — Core RTL, AWS F2 Small Shell wrapper, C11/Python runtime, and verification suites are implemented and verified locally. Locked 3072-bit production defaults in [`cl_csail2019_defines.vh`](../aws/cl_csail2019/design/cl_csail2019_defines.vh): `MOD_BITS=3072`, `FOLD_FACTOR=6`, `TABLE_CHUNK_W=9`, `READ_PHASES=2`, `TABLE_ROM_MODE=0`, **`CYC_PER_ITER=39`** (`3,121 DSP48E2`, `774 URAM288`). Full 3072-bit AWS F2 Small Shell timing closure on `XCVU47P` is actively in progress.
 
 ## 1. Problem Specification
 
@@ -45,12 +45,19 @@ We target the **AWS F2 `Small Shell`** (`--mode small_shell` in `aws_build_dcp_f
 - Omits the hard/soft XDMA DMA engine, freeing critical top-SLR (`SLR2`) routing and logic capacity for chip-wide 3072-bit datapaths.
 - Host communication uses only the **OCL AXI-Lite (BAR0)** register interface (located in `SLR1` on the Small Shell); all unused shell interfaces (`PCIS`, `PCIM`, `DDR`, `HBM`, `SDA`) are cleanly tied off.
 
-### 2.3 Clocking & SLR Partitioning
+### 2.3 Clocking, Reset & 3-SLR Partitioning
 
-- **Control Clock (`clk_main_a0`):** Standard 250 MHz AWS Shell clock drives the AXI-Lite OCL register bank and host-facing logic in `SLR1`.
-- **Core Solver Clock (`clk_core`):** Generated via `AWS_CLK_GEN` using an HDK clock recipe (targeting **250–400 MHz** depending on $M$ and routing closure).
-- **Clock Domain Crossing (CDC):** Because host reads/writes occur only while the solver is `IDLE` or `PAUSED` (or via a latched snapshot), CDC between `clk_main_a0` and `clk_core` is confined to synchronized control pulses, status flags, and static state/table buses.
-- **SLR Boundary Discipline:** Any 3072-bit or partial-product bus crossing Super Long Line (SLL) boundaries between `SLR0`, `SLR1`, and `SLR2` must be explicitly registered immediately before and after the SLR crossing (`pblock` constraints in `aws/cl_csail2019/build/constraints/`).
+- **Single-Clock Operation (`clk_main_a0`):** The current build runs both the AXI4-Lite OCL register bank and the solver core directly on the AWS Small Shell's fixed **250 MHz `clk_main_a0`** clock (no `AWS_CLK_GEN` or CDC required at 250 MHz). A future speed-up build can optionally instantiate `AWS_CLK_GEN` with CDC bridges around `csail2019_ocl_regs` to tune `clk_core` independently.
+- **Synchronous Reset Discipline:** A 2-FF `rst_main_n_sync` synchronizer in [`cl_csail2019.sv`](../aws/cl_csail2019/design/cl_csail2019.sv) (declared *before* `unused_ddr_template.inc`, which references it) drives `u_ocl_regs` and a kept synchronous reset fanout register (`rst_n_core_q`, `max_fanout = 128`) in [`csail2019_ocl_top.sv`](../aws/cl_csail2019/design/csail2019_ocl_top.sv). All core, wrapper, `DSP48E2`, and table-staging flip-flops use **synchronous resets** (`always_ff @(posedge clk)`) to avoid global async `CLR` recovery violations across SLRs and unlock `DSP48E2` `PREG = 1` packing.
+- **3-SLR Spatial Bit-Slice Partitioning ([`small_shell_cl_pnr_user.xdc`](../aws/cl_csail2019/build/constraints/small_shell_cl_pnr_user.xdc)):** Because `774 URAM288` exceeds the capacity of two SLRs (`640` max), the design splits residue tables **vertically by 72-bit output bit slice** rather than by bank index — keeping all 36 URAM outputs for each column `j` inside the same SLR as its `col_compressor`:
+
+  | Pblock | Clock Regions (Small Shell Legal Bounds) | `URAM288` Slices | Co-Located Modules & Replicated State (`3072b, M=6, p=2`) |
+  | --- | --- | --- | --- |
+  | `pblock_CL_SLR0` | Non-static CRs & partial-CR bounds in `SLR0` | `gen_slice[0..14]` (`270` / `320`) | `gen_col[0..67].u_col_sum`, cols `0..67` regs, `gen_tile[0..10]`, `state_slr0_q` |
+  | `pblock_CL_SLR1` | Non-static CRs & partial-CR bounds in `SLR1` (`SNAPPING_MODE ON`) | `gen_slice[15..28]` (`252` / `320`) | `u_ocl_regs`, `gen_col[68..129].u_col_sum`, cols `68..129` regs, `gen_tile[11..20]`, `state_slr1_q` |
+  | `pblock_CL_SLR2` | `CLOCKREGION_X0Y8:CLOCKREGION_X7Y11` | `gen_slice[29..42]` (`252` / `320`) | `gen_col[130..191].u_col_sum`, cols `130..191` regs, `gen_tile[21..31]`, `u_top_mul`, `state_slr2_q` |
+
+  Constraints anchor **hierarchical module instances** (`u_col_sum`, `u_lo_sum`, `u_hi_sum`, `u_mul`, `u_ocl_regs`) rather than overlapping leaf-cell regexes, preventing Vivado from splitting merged `LUT → CARRY8` cones across SLR boundaries. Exact non-static CR and partial-CR bounds match AWS F2 HDK's `cl_dram_hbm_dma` Small Shell constraints to avoid `HDPR-23` overlap with static shell regions.
 
 ---
 
@@ -70,7 +77,7 @@ with:
 
 ### 3.2 Native 1:1 `DSP48E2` Fit
 
-Unlike Intel Agilex DSPs ($27 \times 27$), AMD `DSP48E2` slices provide a **$27 \times 18$ signed** multiplier (`A[26:0] * B[17:0]`). By zero-extending each 17-bit unsigned limb (`{1'b0, x_j}` on `B` and `{10'b0, x_i}` on `A`), every limb product $x_i \cdot x_j$ fits **1:1 inside a single `DSP48E2`** without multi-DSP tiling or signed/unsigned correction logic.
+Unlike Intel Agilex DSPs ($27 \times 27$), AMD `DSP48E2` slices provide a **$27 \times 18$ signed** multiplier (`A[26:0] * B[17:0]`). By zero-extending each 17-bit unsigned limb (`{1'b0, x_j}` on `B` and `{10'b0, x_i}` on `A`), every limb product $x_i \cdot x_j$ fits **1:1 inside a single `DSP48E2`** without multi-DSP tiling or signed/unsigned correction logic. Using synchronous reset in [`limb_mul_dsp48.sv`](../rtl/primitives/limb_mul_dsp48.sv) allows Vivado to pack the output register directly into the DSP slice (**`(A*B)'`, `PREG = 1`**) across all `3,121` `DSP48E2` instances, eliminating DSP-to-fabric flip-flop nets.
 
 ### 3.3 Guard-Limb Non-Overflow Invariant
 
@@ -100,47 +107,68 @@ To balance `DSP48E2` demand across all $M$ cycles, cycle $m \in \{0, \dots, M-1\
 
 Both $M = 4$ and $M = 6$ are supported via the compile-time parameter `FOLD_FACTOR` so Vivado OOC synthesis determines which achieves lower $T_{\text{sq}} = N_{\text{cyc}} \cdot T_{\text{clk}}$.
 
-### 4.2 Overlapped Multi-Cycle Schedule (1-Cycle Offset Horner Reduction)
+### 4.2 3-Stage Pipelined Squarer, Per-SLR State Replication & Overlapped Horner Schedule
 
-Because the squarer steps high-to-low across $M$ windows ($H_0, H_1, \dots, H_{M-1}$), modular reduction follows **Horner's rule** over $K_L$-limb windows using a **single shared reduction table bank** anchored at bit $N$. Reduction step $R_m$ executes 1 cycle behind squarer slice $S_m$ (concurrently with $S_{m+1}$):
+To prevent 3,281-bit operand broadcast across SLRs and keep combinational adder depths short at 250 MHz:
+
+- **Per-SLR replicated operand banks ([`csail2019_solver_core.sv`](../rtl/core/csail2019_solver_core.sv)):** Instead of a single global `state_q`, the solver maintains three identical banks (`state_slr0_q`, `state_slr1_q`, `state_slr2_q`, marked `keep` and `equivalent_register_removal = "no"`) updated in lockstep on `iter_complete` and `state_wr_en`. Each squarer tile reads strictly from its local SLR copy (`limbs_in_slr0/1/2`); host readback reads `state_slr1_q` locally in `SLR1`.
+- **3-stage pipelined squarer ([`squarer_slice.sv`](../rtl/core/squarer_slice.sv)):**
+  1. **Stage 1 (`en_s1`):** Static $M$-to-1 operand muxes from local SLR state copy → `PREG = 1` `DSP48E2` multipliers (`limb_mul_dsp48`).
+  2. **Stage 2 (`en_s2`):** Stage 1 of pipelined [`col_compressor.sv`](../rtl/primitives/col_compressor.sv) (`PIPELINED = 1, NUM_GROUPS = 8`) registers 8 partial group sums per `u_lo_sum`/`u_hi_sum` tree (plus `d0_s2_q` and `top_prod_s2_q`).
+  3. **Stage 3 (`en_s3`):** Final 8-input sum → 3-digit `(a, b, d)` split → local neighbor sum (`lo_next`/`hi_next`) → registered `hi_limbs_q`/`lo_limbs_q`.
+- **Multi-phase Horner reducer ([`horner_reducer.sv`](../rtl/core/horner_reducer.sv)):** On reduction step $m$, the redundant accumulator `acc_q` shifts left by $K_L$ limbs: its top $K_L + 1$ limbs $A_{\text{hi}}$ sum with $H_m$ (plus any 2-limb lower-window spill on $m = M-1$), pass through a 1-limb local carry split into `reduce_limbs` ($K_L + 3$) 17-bit limbs `vp_m`, and index the shared True Dual-Port `URAM288` bank over `READ_PHASES` cycles:
+  `rd_en` → `oreg_en` → `sum_s1_en` (Stage 1 of pipelined `u_col_sum`, `NUM_GROUPS = 4`) → `acc_sum_en` (Stage 2 + `partial_col_q` accumulation) → `acc_norm_en` (1-limb local carry normalization restoring every limb to $\le 65{,}609 < 2^{17}$).
+
+Because the squarer steps high-to-low across $M$ windows ($H_0, \dots, H_{M-1}$), the 3-stage squarer for slice $m+1$ overlaps cleanly inside slice $m$'s Horner phase at `sub = READ_PHASES + 1, +2, +3` with zero extra loop bubbles:
 
 ```text
-Cycle:    0      1      2     ...   M-1     M     M+1   ...
-Squarer: [S_0]  [S_1]  [S_2]  ...  [S_{M-1}]  --    --  [next S_0]
-Reducer:   --   [R_0]  [R_1]  ...  [R_{M-2}] [R_{M-1}] [Norm]
+Setup (3 cyc):  PH_S0_1 [S0.1] -> PH_S0_2 [S0.2] -> PH_S0_3 [S0.3]
+Each slice m (READ_PHASES + 4 cycles, e.g. 6 cycles for READ_PHASES = 2):
+  sub=0: [rd ph0] [x_lo]
+  sub=1: [rd ph1] [oreg ph0]
+  sub=2:          [oreg ph1] [sum_s1 ph0]
+  sub=3:                     [sum_s1 ph1] [acc_sum ph0] [S_{m+1}.1]
+  sub=4:                                  [acc_sum ph1] [S_{m+1}.2]
+  sub=5:                                                [acc_norm]  [S_{m+1}.3]
 ```
 
-On reduction step $m$, the redundant accumulator $A[0 \dots L_{\text{base}}]$ is shifted left by $K_L$ limbs: its top $K_L + 1$ limbs $A_{\text{hi}}$ are summed with $H_m$ (plus any 2-limb lower-window spill folded in on $m = M-1$), normalized via a 1-limb local carry split into `reduce_limbs` ($K_L + 3$) 17-bit limbs $V'_m$, and reduced through the shared lookup tables into $A_{\text{lo}}$ (plus accumulated lower limbs $X_{\text{lo}}$ on $m = M-1$). A shallow column compressor tree and **1-limb local carry re-normalization** restore every limb to $\le 65{,}641 < 2^{17}$ without any global carry chain.
+Total loop latency per sequential squaring:
 
-### 4.3 URAM/BRAM Table-Based Modular Reduction
+$$N_{\text{cyc}} = M \cdot (\text{READ\_PHASES} + 4) + 3$$
+
+For the locked 3072-bit default (`M = 6`, `READ_PHASES = 2`), **`CYC_PER_ITER = 39` cycles/squaring** (`~6.41M sq/s` at 250 MHz). The schedule decoder in `csail2019_solver_core.sv` is intentionally decoupled from external `start`/`soft_reset` (clearing `acc_q`/`partial_col_q` whenever `fsm_state_q != STATE_RUN` and during `PH_S0_1`) so host-control nets never feed combinational datapath cones.
+
+### 4.3 True Dual-Port `URAM288` Table-Based Modular Reduction
 
 Each $(w+1)$-bit limb $V'_m[u]$ ($u = 0 \dots K_L + 2$) is split into $c$-bit lookup chunks ($c = 9$ nominal: 9-bit `[8:0]` + 8-bit `[16:9]`). Each table $T_{u,p}$ stores the precomputed 3072-bit residue:
 
 $$T_{u,p}[v] = \left(v \cdot 2^{N + u \cdot w + \text{off}_p}\right) \bmod n, \qquad v \in [0, 2^{\text{width}_p} - 1]$$
 
-encoded in 16-bit canonical limb format. Using Horner's shared single-window table bank keeps total storage comfortably within `XCVU47P`'s **960 `URAM288` blocks (276.48 Mb)**:
+encoded in 16-bit canonical limb format. [`reduction_table_bank.sv`](../rtl/primitives/reduction_table_bank.sv) packs **`SLOTS_PER_BANK = 2 * READ_PHASES`** tables into each single-clock **True Dual-Port (`tdp_ram_slice.sv`)** bank with 2-cycle synchronous read latency (`OREG_A/B` hard output registers), slicing each 3072-bit entry across **`43` × 72-bit `URAM288`** primitives:
 
-| `FOLD_FACTOR` ($M$) | `reduce_limbs` ($K_L+3$) | Tables ($c=9$) | Total Entries | Table Storage | Packed `URAM288` Est. |
-| --- | --- | --- | --- | --- | --- |
-| `6` | 35 | 70 | 26,880 | 82.58 Mb (9.84 MiB) | ~301 / 960 (~31%) |
-| `4` | 51 | 102 | 39,168 | 120.32 Mb (14.34 MiB) | ~430 / 960 (~45%) |
+| `FOLD_FACTOR` ($M$) | `reduce_limbs` ($K_L+3$) | Tables ($c=9$) | `READ_PHASES` | TDP Banks | `URAM288` (`banks × 43`) | % of `XCVU47P` (`960`) |
+| --- | --- | --- | --- | --- | --- | --- |
+| **`6` (default)** | `35` | `70` | **`2`** | **`18`** | **`774`** (`270 / 252 / 252`) | **`80.6%`** (requires 3 SLRs) |
+| `4` | `51` | `102` | `2` | `26` | `1,118` | `116.5%` (exceeds device) |
 
 Two compile-time table modes are supported via `TABLE_ROM_MODE`:
 
-- **`TABLE_ROM_MODE = 0` (Default — Runtime-Loadable Memory):** Implemented with Simple Dual-Port `URAM288`/`RAMB36E2` blocks. Port A is written over AXI-Lite while the core is `IDLE`; Port B is read-only during `RUN`. Allows testing small moduli, synthetic edge cases, and milestone restarts without rebuilding the AWS AFI.
+- **`TABLE_ROM_MODE = 0` (Default — Runtime-Loadable Memory):** Port A supports AXI4-Lite writes while the core is `IDLE` (and serves reads during `RUN`); Port B is read-only during `RUN`. Allows testing small moduli, synthetic edge cases, and milestone restarts without rebuilding the AWS AFI.
 - **`TABLE_ROM_MODE = 1` (Compile-Time ROM):** Initializes tables from `.mem` files generated by `model/gen_vectors.py --export-tables` for fixed CSAIL 2019 $n$, eliminating write-port routing for final production timing closure.
 
 ### 4.4 Core SystemVerilog Parameters
 
-| Parameter | Nominal Default | Description |
-| --- | --- | --- |
-| `MOD_BITS` | `3072` | Modulus bit width $N$ |
-| `LIMB_W` | `16` | Base radix bit width $w$ |
-| `REDUNDANT_BITS` | `1` | Extra redundancy bits $r$ per limb (17-bit total limb) |
-| `NUM_LIMBS` | `193` | $\lceil N / w \rceil + 1$ guard limb |
-| `FOLD_FACTOR` | `6` | Multi-cycle folding factor $M \in \{4, 6\}$ |
-| `TABLE_CHUNK_W` | `9` | Reduction lookup chunk width $c$ (512- + 256-entry tables per limb) |
-| `TABLE_ROM_MODE` | `0` | `0`: runtime-loadable memory; `1`: compile-time initialized ROM |
+| Parameter | Core Default (`csail2019_pkg.sv`) | F2 Production (`cl_csail2019_defines.vh`) | Description |
+| --- | --- | --- | --- |
+| `MOD_BITS` | `3072` | `3072` | Modulus bit width $N$ |
+| `LIMB_W` | `16` | `16` | Base radix bit width $w$ |
+| `REDUNDANT_BITS` | `1` | `1` | Extra redundancy bits $r$ per limb (17-bit total limb) |
+| `NUM_LIMBS` | `193` | `193` | $\lceil N / w \rceil + 1$ guard limb |
+| `FOLD_FACTOR` | `6` | `6` | Multi-cycle folding factor $M \in \{4, 6\}$ |
+| `TABLE_CHUNK_W` | `9` | `9` | Reduction lookup chunk width $c$ (512- + 256-entry tables per limb) |
+| `READ_PHASES` | `1` | `2` | Multi-phase TDP reads per Horner step (`4` tables/bank at `p=2`) |
+| `TABLE_ROM_MODE` | `0` | `0` | `0`: runtime-loadable memory; `1`: compile-time initialized ROM |
+| `CYC_PER_ITER` | derived | `39` | `FOLD_FACTOR * (READ_PHASES + 4) + 3` cycles per squaring |
 
 ---
 
@@ -151,9 +179,9 @@ Two compile-time table modes are supported via `TABLE_ROM_MODE`:
 [`aws/cl_csail2019/design/cl_csail2019.sv`](../aws/cl_csail2019/design/cl_csail2019.sv) instantiates [`csail2019_ocl_top`](../aws/cl_csail2019/design/csail2019_ocl_top.sv) (which binds [`csail2019_ocl_regs`](../aws/cl_csail2019/design/csail2019_ocl_regs.sv) to [`csail2019_solver_core`](../rtl/core/csail2019_solver_core.sv)) and connects only:
 
 - `ocl_cl_*` / `cl_ocl_*` (32-bit AXI4-Lite slave on BAR0, clocked by `clk_main_a0`)
-- `clk_main_a0`, `rst_main_n` (synchronized via a 2-FF active-low bridge), `cl_sh_id0`/`cl_sh_id1`, and `cl_sh_status_vled` (and future `AWS_CLK_GEN` `clk_core`)
+- `clk_main_a0`, `rst_main_n` (synchronized via a 2-FF active-low bridge declared before `unused_ddr_template.inc`), `cl_sh_id0`/`cl_sh_id1` (`0xF019_1D0F` / `0x1D51_FEDC`), and `cl_sh_status_vled` (and optional future `AWS_CLK_GEN` `clk_core`).
 
-All unused interfaces (`FLR`, `DDR`, `SDA`, `SH_BAR1`, `DMA_PCIS`, `PCIM`, `APPPF_IRQ`) are tied to valid inactive defaults via AWS F2 HDK `unused_*_template.inc` includes.
+Unused interfaces (`FLR`, `DDR`, `SDA`, `DMA_PCIS`, `PCIM`, `APPPF_IRQ`) are tied to valid inactive defaults via AWS F2 HDK `unused_*_template.inc` includes (`unused_sh_bar1_template.inc` does not exist on F2; remaining `cl_ports.vh` outputs including `cl_sh_status0/1/2`, extra `cl_sh_pcim_*`, virtual JTAG `tdo`, HBM APB monitors, and direct PCIe EP/RP outputs are tied off explicitly in `cl_csail2019.sv`). Inside [`csail2019_ocl_regs.sv`](../aws/cl_csail2019/design/csail2019_ocl_regs.sv), `core_start`, `core_resume`, and `core_soft_reset` are **registered 1-cycle pulses** so control status bits such as `tables_loaded_q` never drive combinational datapath cones across SLRs.
 
 ### 5.2 OCL AXI-Lite Register Map (BAR0)
 
@@ -186,10 +214,10 @@ All registers are 32-bit word-aligned (`addr[11:2]`). Multi-word 64-bit counters
 
 ---
 
-## 6. Verification & Bring-Up Plan
+## 6. Verification & Bring-Up Status
 
-1. **Golden Reference Model (`model/`):** Implement bit-exact redundant-limb squaring + table reduction in Python; prove the guard-limb non-overflow bound; generate vectors for scaled test moduli (e.g., 128/256-bit) and full 3072-bit CSAIL 2019 $n$.
-2. **Unit & Core RTL Simulation (`rtl/` + `sim/`):** Verify individual `DSP48E2` limb multipliers, compressor trees, BRAM reduction tables, and multi-iteration solver loops against `model/` test vectors.
-3. **Vivado OOC Synthesis & P&R Benchmark:** Synthesize `rtl/core/` out-of-context on `xcvu47p` for `FOLD_FACTOR = 4` and `FOLD_FACTOR = 6` to measure `DSP48E2`/LUT usage, SLR crossings, $F_{\max}$, and $T_{\text{sq}}$ before locking $M$.
-4. **AWS F2 HDK CL Simulation (`aws/cl_csail2019/verif/`):** Simulate AXI-Lite OCL table loading, state initialization, pause/resume checkpointing, and `DONE` readout inside the AWS Small Shell testbench.
-5. **DCP / AFI Build & EC2 F2 Bring-Up (`sw/`):** Generate `.dcp` with `aws_build_dcp_from_cl.py --mode small_shell`, create AFI, and run end-to-end milestone verification on an AWS `f2` instance.
+1. **Golden Reference Model (`model/`):** **Done** (`6/6` `unittest` pass) — bit-exact redundant-limb squaring + Horner reduction, analytical non-overflow closure proof, and vector/table export.
+2. **Core & OCL RTL Simulation (`rtl/`, `sim/`, `aws/cl_csail2019/verif/`):** **Done** — Verilator 5.032 and Vivado 2026.2 `xsim` pass (`0` errors, `0` warnings) across `tiny128`/`small256`, `TABLE_ROM_MODE = 0/1`, `READ_PHASES = 1/2`, and `cl_csail2019.sv` lint.
+3. **Host Runtime Software (`sw/` + `aws/cl_csail2019/software/runtime/`):** **Done** — C11 BAR0 runtime library (`MOCK=1` passes with `-Wall -Wextra -Werror`) and stdlib-only Python orchestrator (`11/11` `unittest` pass including `ctypes` FFI test).
+4. **Local Vivado OOC Synthesis & P&R (`xcvu47p-fsvh2892-2-e`):** **Done** — `small256` with F2 constraints closes 250 MHz cleanly after pipelining (`WNS = +0.320 ns` / `271.7 MHz`, up from `-0.537 ns` / `220.4 MHz`; `WHS = +0.039 ns`, `0` critical warnings, `0` latches).
+5. **AWS F2 Small Shell 3072-bit DCP / AFI Build & Bring-Up:** **In Progress** — live HDK wrapper, encryption/synth scripts, and legal Small Shell CR floorplan aligned with `aws-fpga` (`f2`). See [`playbook_bitfile_creation_on_aws.md`](playbook_bitfile_creation_on_aws.md) for EC2 build/AFI creation and [`playbook_run_on_f2.md`](playbook_run_on_f2.md) for `f2.6xlarge` deployment.
