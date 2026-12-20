@@ -5,6 +5,7 @@ This directory holds architecture specifications, hardware design notes, and ref
 ## Contents
 
 - [Architecture Specification](architecture.md) — Target platform (`XCVU47P` / AWS F2 Small Shell), 17-bit redundant limb `DSP48E2` mapping, multi-cycle squarer + 1-cycle-offset BRAM reduction microarchitecture, OCL AXI-Lite register map, and bring-up plan.
+- [Playbook: AWS F2 Bitfile Creation](playbook_bitfile_creation_on_aws.md) — End-to-end steps to launch an AWS FPGA Developer AMI EC2 instance, clone the repo, build the Small Shell DCP, and register an AFI/AGFI.
 
 ## References
 

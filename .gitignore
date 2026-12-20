@@ -19,6 +19,8 @@ vivado*.backup.*
 aws/*/build/checkpoints/
 aws/*/build/reports/
 aws/*/build/src_post_encryption/
+aws/*/build/scripts/build_all.tcl
+aws/*/build/scripts/build_level_1_cl.tcl
 *.tar
 *.afi*
 
