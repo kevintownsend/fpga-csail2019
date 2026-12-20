@@ -70,7 +70,7 @@ module csail2019_ocl_regs #(
 
   import csail2019_pkg::*;
 
-  localparam int CYC_PER_ITER = (FOLD_FACTOR * (READ_PHASES + 3)) + 2;
+  localparam int CYC_PER_ITER = (FOLD_FACTOR * (READ_PHASES + 4)) + 3;
 
   localparam logic [9:0] REG_CTRL           = 10'h000; // 0x0000
   localparam logic [9:0] REG_STATUS         = 10'h001; // 0x0004
@@ -121,6 +121,9 @@ module csail2019_ocl_regs #(
   logic [31:0] rdata_q;
 
   // Register file storage
+  logic                  core_start_q;
+  logic                  core_resume_q;
+  logic                  core_soft_reset_q;
   logic                  pause_req_q;
   logic                  tables_loaded_q;
   logic                  auto_inc_en_q;
@@ -189,6 +192,9 @@ module csail2019_ocl_regs #(
   assign w_hs  = s_axi_wvalid  && s_axi_wready;
   assign ar_hs = s_axi_arvalid && s_axi_arready;
 
+  assign core_start          = core_start_q;
+  assign core_resume         = core_resume_q;
+  assign core_soft_reset     = core_soft_reset_q;
   assign core_pause_req      = pause_req_q;
   assign core_target_iter    = target_iter_q;
   assign core_chkpt_interval = chkpt_int_q;
@@ -198,11 +204,9 @@ module csail2019_ocl_regs #(
   // Drive state read index directly from captured rd_addr_q for clean registered readback
   assign core_state_rd_idx = (rd_addr_q[7:0] < 8'(NUM_LIMBS)) ? rd_addr_q[LIMB_IDX_W-1:0] : '0;
 
-  // Combinational core command & write-strobe decode from registered wr_exec_q stage
+  // Combinational core write-strobe decode from registered wr_exec_q stage.
+  // Core control pulses (start/resume/soft_reset) are registered separately.
   always_comb begin
-    core_start           = 1'b0;
-    core_resume          = 1'b0;
-    core_soft_reset      = 1'b0;
     core_state_wr_en     = 1'b0;
     core_state_wr_idx    = wr_addr_q[LIMB_IDX_W-1:0];
     core_state_wr_data   = wr_data_q[LIMB_BITS-1:0];
@@ -213,17 +217,7 @@ module csail2019_ocl_regs #(
     core_tbl_wr_data     = tbl_wdata_q;
 
     if (wr_exec_q) begin
-      if (wr_addr_q == REG_CTRL) begin
-        if (wr_strb_q[0]) begin
-          if (wr_data_q[3]) begin
-            core_soft_reset = 1'b1;
-          end else if (wr_data_q[0] && can_start) begin
-            core_start = 1'b1;
-          end else if (wr_data_q[2] && (core_state == STATE_PAUSED)) begin
-            core_resume = 1'b1;
-          end
-        end
-      end else if (wr_addr_q == REG_TABLE_WDATA) begin
+      if (wr_addr_q == REG_TABLE_WDATA) begin
         if (!TABLE_ROM_MODE && (core_state == STATE_IDLE) && auto_inc_en_q && (|wr_strb_q)) begin
           core_tbl_wr_en   = 1'b1;
           core_tbl_wr_data = tbl_wdata_next;
@@ -270,7 +264,7 @@ module csail2019_ocl_regs #(
     end
   end
 
-  always_ff @(posedge clk or negedge rst_n) begin
+  always_ff @(posedge clk) begin
     if (!rst_n) begin
       aw_cap_q                 <= 1'b0;
       w_cap_q                  <= 1'b0;
@@ -283,6 +277,9 @@ module csail2019_ocl_regs #(
       rvalid_q                 <= 1'b0;
       rd_addr_q                <= 10'd0;
       rdata_q                  <= 32'd0;
+      core_start_q             <= 1'b0;
+      core_resume_q            <= 1'b0;
+      core_soft_reset_q        <= 1'b0;
       pause_req_q              <= 1'b0;
       tables_loaded_q          <= TABLE_ROM_MODE;
       auto_inc_en_q            <= 1'b0;
@@ -295,6 +292,9 @@ module csail2019_ocl_regs #(
       tbl_word_idx_q           <= '0;
       tbl_wdata_q              <= 32'd0;
     end else begin
+      core_start_q      <= 1'b0;
+      core_resume_q     <= 1'b0;
+      core_soft_reset_q <= 1'b0;
       // Write AXI-Lite capture -> execute -> bvalid FSM
       if (aw_hs) begin
         wr_addr_q <= s_axi_awaddr[11:2];
@@ -348,13 +348,16 @@ module csail2019_ocl_regs #(
           REG_CTRL: begin
             if (wr_strb_q[0]) begin
               if (wr_data_q[3]) begin
+                core_soft_reset_q        <= 1'b1;
                 pause_req_q              <= 1'b0;
                 curr_iter_shadow_valid_q <= 1'b0;
               end else if (wr_data_q[0] && can_start) begin
+                core_start_q             <= 1'b1;
                 pause_req_q              <= 1'b0;
                 curr_iter_shadow_valid_q <= 1'b0;
               end else if (wr_data_q[2] && (core_state == STATE_PAUSED)) begin
-                pause_req_q <= 1'b0;
+                core_resume_q <= 1'b1;
+                pause_req_q   <= 1'b0;
               end else begin
                 pause_req_q <= wr_data_q[1];
               end

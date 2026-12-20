@@ -56,7 +56,7 @@ module tb_csail2019_solver_core;
   localparam int WORDS_PER_ENTRY = (MOD_BITS + 31) / 32;
   localparam int WORD_IDX_W      = clog2_safe(WORDS_PER_ENTRY);
   localparam int LIMB_IDX_W      = clog2_safe(NUM_LIMBS);
-  localparam int CYC_PER_ITER    = (FOLD_FACTOR * (READ_PHASES + 3)) + 2;
+  localparam int CYC_PER_ITER    = (FOLD_FACTOR * (READ_PHASES + 4)) + 3;
 
   logic                        clk;
   logic                        rst_n;
@@ -93,7 +93,7 @@ module tb_csail2019_solver_core;
     forever #5 clk = ~clk;
   end
 
-  always_ff @(posedge clk or negedge rst_n) begin
+  always_ff @(posedge clk) begin
     if (!rst_n) begin
       cyc_count <= 0;
     end else begin

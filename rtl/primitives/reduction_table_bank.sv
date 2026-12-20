@@ -65,7 +65,7 @@ module reduction_table_bank #(
         commit_data = wr_stage_next[MOD_BITS-1:0];
       end
 
-      always_ff @(posedge clk or negedge rst_n) begin
+      always_ff @(posedge clk) begin
         if (!rst_n) begin
           wr_stage_q <= '0;
         end else if (wr_en) begin

@@ -71,6 +71,12 @@ module csail2019_ocl_top #(
   logic                         core_iter_done_pulse;
   logic                         tables_loaded;
   logic                         iter_hb_q;
+  (* keep = "true", max_fanout = 128 *)
+  logic                         rst_n_core_q;
+
+  always_ff @(posedge clk) begin
+    rst_n_core_q <= rst_n;
+  end
 
   csail2019_ocl_regs #(
       .MOD_BITS        (MOD_BITS),
@@ -157,7 +163,7 @@ module csail2019_ocl_top #(
       .LIMB_IDX_W      (LIMB_IDX_W)
   ) u_solver_core (
       .clk             (clk),
-      .rst_n           (rst_n),
+      .rst_n           (rst_n_core_q),
       .start           (core_start),
       .pause_req       (core_pause_req),
       .resume          (core_resume),
@@ -179,7 +185,7 @@ module csail2019_ocl_top #(
       .iter_done_pulse (core_iter_done_pulse)
   );
 
-  always_ff @(posedge clk or negedge rst_n) begin
+  always_ff @(posedge clk) begin
     if (!rst_n) begin
       iter_hb_q <= 1'b0;
     end else if (core_soft_reset || core_start) begin
