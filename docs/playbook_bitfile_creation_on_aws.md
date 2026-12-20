@@ -4,7 +4,7 @@ This playbook walks through provisioning a CPU-only **AWS FPGA Developer AMI** E
 
 > [!TIP]
 > **Why build on a CPU instance instead of an F2 instance?**
-> Vivado synthesis and place-and-route do not use FPGA hardware. Running the ~1–3 hour 3072-bit build on a memory-optimized compute instance (such as `r6i.4xlarge` with 128 GiB RAM) is much cheaper than keeping an `f2.6xlarge` idle during compilation. Once `aws ec2 describe-fpga-images` reports `available`, terminate the build instance and load the resulting **AGFI** onto an F2 instance using the separate F2 runtime playbook.
+> Vivado synthesis and place-and-route do not use FPGA hardware. Running the ~1–3 hour 3072-bit build on a memory-optimized compute instance (such as `r6i.4xlarge` with 128 GiB RAM) is much cheaper than keeping an `f2.6xlarge` idle during compilation. Once `aws ec2 describe-fpga-images` reports `available`, terminate the build instance and load the resulting **AGFI** onto an F2 instance using [`playbook_run_on_f2.md`](playbook_run_on_f2.md).
 
 ---
 
@@ -201,7 +201,7 @@ Wait until `State.Code` is `"available"` before relying on the AGFI on an F2 ins
 aws ec2 terminate-instances --region "${AWS_REGION}" --instance-ids "${INSTANCE_ID}"
 ```
 
-You are now ready to launch an `f2.6xlarge` instance and run `fpga-load-local-image` + [`sw.cli`](../sw/README.md) using your recorded `AGFI_ID`.
+You are now ready to launch an `f2.6xlarge` instance, load your recorded `AGFI_ID`, and run [`sw.cli`](../sw/README.md) by following [`playbook_run_on_f2.md`](playbook_run_on_f2.md).
 
 ---
 
