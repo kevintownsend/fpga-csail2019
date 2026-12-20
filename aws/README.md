@@ -32,8 +32,8 @@ Rather than splitting `reduction_table_bank` by bank index (which creates excess
 
 | Pblock | Clock Regions | Capacity (`DSP48E2` / `URAM288`) | Assigned CSAIL 2019 Modules (`3072b, M=6, p=2` Example) |
 | --- | --- | --- | --- |
-| `pblock_CL_SLR0` | `CLOCKREGION_X0Y0:CLOCKREGION_X7Y3` | `2,880` / `320` | Lower URAM slices `0..14` (`270 URAM288`), columns `0..63`, squarer tiles `0..10` |
-| `pblock_CL_SLR1` | `CLOCKREGION_X0Y4:CLOCKREGION_X7Y7` | `3,072` / `320` | `u_ocl_regs` (Small Shell OCL), middle URAM slices `15..28` (`252 URAM288`), columns `64..127`, tiles `11..20` |
+| `pblock_CL_SLR0` | Non-static Small Shell CRs & partial-CR bounds in `SLR0` | `2,880` / `320` (SLR total) | Lower URAM slices `0..14` (`270 URAM288`), columns `0..63`, squarer tiles `0..10` |
+| `pblock_CL_SLR1` | Non-static Small Shell CRs & partial-CR bounds in `SLR1` (`SNAPPING_MODE ON`) | `3,072` / `320` (SLR total) | `u_ocl_regs` (Small Shell OCL), middle URAM slices `15..28` (`252 URAM288`), columns `64..127`, tiles `11..20` |
 | `pblock_CL_SLR2` | `CLOCKREGION_X0Y8:CLOCKREGION_X7Y11` | `3,072` / `320` | Upper URAM slices `29..42` (`252 URAM288`), columns `128..191`, tiles `21..31` (freed by `--mode small_shell`) |
 
 ### Clocking (`clk_main_a0` vs Optional `AWS_CLK_GEN`)
@@ -42,7 +42,7 @@ Rather than splitting `reduction_table_bank` by bank index (which creates excess
 
 ## Building the AWS F2 DCP & Creating an AFI
 
-Inside an AWS FPGA Developer AMI environment (after `source hdk_setup.sh`):
+Inside an AWS FPGA Developer AMI environment (after `pushd ~/aws-fpga && source ./hdk_setup.sh && popd`):
 
 ```bash
 # Preview exact aws_build_dcp_from_cl.py invocation and AFI registration commands
@@ -51,7 +51,10 @@ Inside an AWS FPGA Developer AMI environment (after `source hdk_setup.sh`):
 # Build Small Shell DCP and upload to S3
 ./aws/cl_csail2019/build/scripts/build_f2_afi.sh \
   --mode small_shell \
-  --strategy TIMING \
+  --flow BuildAll \
+  --place SSI_SpreadLogic_high \
+  --phy-opt AggressiveExplore \
+  --route Explore \
   --s3-bucket <my-afi-bucket> \
   --s3-dcp-key csail2019/dcp \
   --s3-logs-key csail2019/logs
