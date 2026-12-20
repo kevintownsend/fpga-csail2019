@@ -1,9 +1,12 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-# Path to your aws-fpga (f2 branch) clone; override via AWS_FPGA_REPO_DIR or `just aws_fpga_dir=/path ...`
+# Path to your aws-fpga (f2 branch) clone; override via `just aws_fpga_dir=/path ...`
 aws_fpga_dir := env_var_or_default("AWS_FPGA_REPO_DIR", env_var("HOME") + "/aws-fpga")
 mode := "small_shell"
-strategy := "TIMING"
+flow := "BuildAll"
+place := "SSI_SpreadLogic_high"
+phy_opt := "AggressiveExplore"
+route := "Explore"
 slot := "0"
 
 # List available recipes
@@ -14,33 +17,73 @@ default:
 # AWS EC2 F2 HDK Build & AFI Creation
 # ---------------------------------------------------------------------------
 
-# Check aws-fpga (f2) and Vivado environment
+# Check aws-fpga (f2) and Vivado environment (handles stale AWS_FPGA_REPO_DIR and module/settings64.sh)
 f2-check-env:
-    @if [[ ! -f "{{aws_fpga_dir}}/hdk_setup.sh" ]]; then \
-      echo "ERROR: hdk_setup.sh not found under '{{aws_fpga_dir}}'. Set AWS_FPGA_REPO_DIR or pass aws_fpga_dir=/path/to/aws-fpga." >&2; \
-      exit 1; \
+    #!/usr/bin/env bash
+    set -euo pipefail
+    AWS_DIR="{{aws_fpga_dir}}"
+    if [[ ! -f "${AWS_DIR}/hdk_setup.sh" && -f "${HOME}/aws-fpga/hdk_setup.sh" ]]; then
+      AWS_DIR="${HOME}/aws-fpga"
     fi
-    @command -v vivado >/dev/null || { echo "ERROR: vivado not found in PATH." >&2; exit 1; }
-    @echo "aws-fpga: {{aws_fpga_dir}}"
-    @echo "vivado  : $(command -v vivado)"
+    if [[ ! -f "${AWS_DIR}/hdk_setup.sh" ]]; then
+      echo "ERROR: hdk_setup.sh not found under '{{aws_fpga_dir}}' or '${HOME}/aws-fpga'. Pass aws_fpga_dir=/path/to/aws-fpga." >&2
+      exit 1
+    fi
+    if ! command -v vivado >/dev/null 2>&1; then
+      if [[ -f /etc/profile.d/default_module.sh ]]; then
+        set +u; source /etc/profile.d/default_module.sh; set -u
+      fi
+    fi
+    if ! command -v vivado >/dev/null 2>&1; then
+      for s in /opt/Xilinx/*/Vivado/settings64.sh /opt/Xilinx/Vivado/*/settings64.sh; do
+        if [[ -f "$s" ]]; then set +u; source "$s"; set -u; break; fi
+      done
+    fi
+    command -v vivado >/dev/null 2>&1 || { echo "ERROR: vivado not found in PATH." >&2; exit 1; }
+    echo "aws-fpga: ${AWS_DIR}"
+    echo "vivado  : $(command -v vivado)"
 
 # Preview the exact aws_build_dcp_from_cl.py and AFI registration commands
 f2-build-dry-run:
-    ./aws/cl_csail2019/build/scripts/build_f2_afi.sh --mode "{{mode}}" --strategy "{{strategy}}" --dry-run
+    ./aws/cl_csail2019/build/scripts/build_f2_afi.sh \
+      --mode "{{mode}}" --flow "{{flow}}" \
+      --place "{{place}}" --phy-opt "{{phy_opt}}" --route "{{route}}" \
+      --dry-run
 
 # Source hdk_setup.sh and build the Small Shell DCP (.tar) via aws_build_dcp_from_cl.py
-f2-build-dcp *extra_args: f2-check-env
+f2-build-dcp *extra_args:
     #!/usr/bin/env bash
     set -euo pipefail
-    set +u; source "{{aws_fpga_dir}}/hdk_setup.sh"; set -u
-    ./aws/cl_csail2019/build/scripts/build_f2_afi.sh --mode "{{mode}}" --strategy "{{strategy}}" {{extra_args}}
+    AWS_DIR="{{aws_fpga_dir}}"
+    if [[ ! -f "${AWS_DIR}/hdk_setup.sh" && -f "${HOME}/aws-fpga/hdk_setup.sh" ]]; then
+      AWS_DIR="${HOME}/aws-fpga"
+    fi
+    if [[ ! -f "${AWS_DIR}/hdk_setup.sh" ]]; then
+      echo "ERROR: hdk_setup.sh not found under '{{aws_fpga_dir}}' or '${HOME}/aws-fpga'." >&2
+      exit 1
+    fi
+    if ! command -v vivado >/dev/null 2>&1; then
+      if [[ -f /etc/profile.d/default_module.sh ]]; then
+        set +u; source /etc/profile.d/default_module.sh; set -u
+      fi
+    fi
+    if ! command -v vivado >/dev/null 2>&1; then
+      for s in /opt/Xilinx/*/Vivado/settings64.sh /opt/Xilinx/Vivado/*/settings64.sh; do
+        if [[ -f "$s" ]]; then set +u; source "$s"; set -u; break; fi
+      done
+    fi
+    export AWS_FPGA_REPO_DIR="${AWS_DIR}"
+    pushd "${AWS_DIR}" >/dev/null
+    set +u; source ./hdk_setup.sh; set -u
+    popd >/dev/null
+    ./aws/cl_csail2019/build/scripts/build_f2_afi.sh \
+      --mode "{{mode}}" --flow "{{flow}}" \
+      --place "{{place}}" --phy-opt "{{phy_opt}}" --route "{{route}}" \
+      {{extra_args}}
 
-# Foreground unencrypted DCP build for fast HDK debug in aws-fpga
-f2-build-dcp-debug: f2-check-env
-    #!/usr/bin/env bash
-    set -euo pipefail
-    set +u; source "{{aws_fpga_dir}}/hdk_setup.sh"; set -u
-    ./aws/cl_csail2019/build/scripts/build_f2_afi.sh --mode "{{mode}}" --strategy "{{strategy}}" --no-encrypt --foreground
+# Unencrypted DCP build for fast HDK debug in aws-fpga
+f2-build-dcp-debug:
+    just aws_fpga_dir="{{aws_fpga_dir}}" mode="{{mode}}" flow="{{flow}}" place="{{place}}" phy_opt="{{phy_opt}}" route="{{route}}" f2-build-dcp --no-encrypt
 
 # Upload latest Developer_CL.tar to S3 and register an EC2 F2 AFI
 f2-create-afi s3_bucket dcp_prefix="csail2019/dcp" logs_prefix="csail2019/logs":
@@ -62,7 +105,11 @@ f2-create-afi s3_bucket dcp_prefix="csail2019/dcp" logs_prefix="csail2019/logs":
 f2-sw-build:
     #!/usr/bin/env bash
     set -euo pipefail
-    if [[ -f "{{aws_fpga_dir}}/sdk_setup.sh" ]]; then set +u; source "{{aws_fpga_dir}}/sdk_setup.sh"; set -u; fi
+    AWS_DIR="{{aws_fpga_dir}}"
+    if [[ ! -f "${AWS_DIR}/sdk_setup.sh" && -f "${HOME}/aws-fpga/sdk_setup.sh" ]]; then
+      AWS_DIR="${HOME}/aws-fpga"
+    fi
+    if [[ -f "${AWS_DIR}/sdk_setup.sh" ]]; then set +u; source "${AWS_DIR}/sdk_setup.sh"; set -u; fi
     make -C aws/cl_csail2019/software/runtime all
 
 # Clear and load an AGFI onto the target F2 FPGA slot

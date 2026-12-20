@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STRATEGY="TIMING"
 MODE="small_shell"
+FLOW="BuildAll"
+PLACE="SSI_SpreadLogic_high"
+PHY_OPT="AggressiveExplore"
+ROUTE="Explore"
 NO_ENCRYPT="0"
-FOREGROUND="0"
 DRY_RUN="0"
 S3_BUCKET=""
 S3_DCP_KEY=""
@@ -12,9 +14,10 @@ S3_LOGS_KEY=""
 
 usage() {
   cat <<EOF
-Usage: $0 [--strategy DEFAULT|TIMING|EXPLORE|CONGESTION|BASIC]
-          [--mode small_shell|xdma_shell]
-          [--no-encrypt] [--foreground] [--dry-run]
+Usage: $0 [--mode small_shell|xdma_shell]
+          [--flow BuildAll|SynthCL|ImplCL]
+          [--place DIRECTIVE] [--phy-opt DIRECTIVE] [--route DIRECTIVE]
+          [--no-encrypt] [--dry-run]
           [--s3-bucket BUCKET] [--s3-dcp-key PREFIX] [--s3-logs-key PREFIX]
 EOF
   exit 1
@@ -22,20 +25,28 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --strategy)
-      STRATEGY="$2"
-      shift 2
-      ;;
     --mode)
       MODE="$2"
       shift 2
       ;;
+    --flow)
+      FLOW="$2"
+      shift 2
+      ;;
+    --place)
+      PLACE="$2"
+      shift 2
+      ;;
+    --phy-opt)
+      PHY_OPT="$2"
+      shift 2
+      ;;
+    --route)
+      ROUTE="$2"
+      shift 2
+      ;;
     --no-encrypt)
       NO_ENCRYPT="1"
-      shift
-      ;;
-    --foreground)
-      FOREGROUND="1"
       shift
       ;;
     --dry-run)
@@ -64,18 +75,18 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-case "${STRATEGY}" in
-  DEFAULT|TIMING|EXPLORE|CONGESTION|BASIC) ;;
-  *)
-    echo "Unsupported --strategy: ${STRATEGY}" >&2
-    exit 1
-    ;;
-esac
-
 case "${MODE}" in
   small_shell|xdma_shell) ;;
   *)
     echo "Unsupported --mode: ${MODE}" >&2
+    exit 1
+    ;;
+esac
+
+case "${FLOW}" in
+  BuildAll|SynthCL|ImplCL) ;;
+  *)
+    echo "Unsupported --flow: ${FLOW}" >&2
     exit 1
     ;;
 esac
@@ -90,27 +101,28 @@ if [[ "${NO_ENCRYPT}" == "1" ]]; then
 fi
 
 if [[ "${DRY_RUN}" == "0" ]]; then
-  if [[ -z "${AWS_FPGA_REPO_DIR:-}" && -z "${HDK_DIR:-}" ]]; then
-    echo "ERROR: Neither AWS_FPGA_REPO_DIR nor HDK_DIR is set. Source hdk_setup.sh in aws-fpga first." >&2
+  if [[ -z "${HDK_SHELL_DIR:-}" && -z "${HDK_COMMON_DIR:-}" ]]; then
+    echo "ERROR: HDK_SHELL_DIR / HDK_COMMON_DIR is not set. Source hdk_setup.sh in aws-fpga first." >&2
     exit 1
   fi
 fi
 
 HDK_COMMON_RESOLVED="${HDK_COMMON_DIR:-${HDK_DIR:-${AWS_FPGA_REPO_DIR:-/path/to/aws-fpga}/hdk}/common}"
-BUILD_PY="${HDK_COMMON_RESOLVED}/shell_stable/build/scripts/aws_build_dcp_from_cl.py"
+HDK_SHELL_RESOLVED="${HDK_SHELL_DIR:-${HDK_COMMON_RESOLVED}/shell_stable}"
+BUILD_PY="${HDK_SHELL_RESOLVED}/build/scripts/aws_build_dcp_from_cl.py"
 
 CMD=(
   python3 "${BUILD_PY}"
   -c "${CL_NAME}"
-  --mode "${MODE}"
-  --strategy "${STRATEGY}"
+  -m "${MODE}"
+  -f "${FLOW}"
+  -p "${PLACE}"
+  -o "${PHY_OPT}"
+  -r "${ROUTE}"
 )
 
 if [[ "${NO_ENCRYPT}" == "1" ]]; then
   CMD+=(--no-encrypt)
-fi
-if [[ "${FOREGROUND}" == "1" ]]; then
-  CMD+=(--foreground)
 fi
 
 echo "CL_DIR=${CL_DIR}"
@@ -124,6 +136,7 @@ if [[ "${DRY_RUN}" == "1" ]]; then
   DCP_KEY_EX="${S3_DCP_KEY:-csail2019/dcp}"
   LOGS_KEY_EX="${S3_LOGS_KEY:-csail2019/logs}"
   cat <<EOF
+[dry-run] Would symlink build_all.tcl and build_level_1_cl.tcl from ${HDK_SHELL_RESOLVED}/build/scripts/ into ${SCRIPT_DIR}
 [dry-run] Next steps after .tar DCP generation:
   aws s3 cp ${CL_DIR}/build/checkpoints/to_aws/*.Developer_CL.tar s3://${BUCKET_EX}/${DCP_KEY_EX}/
   aws ec2 create-fpga-image \\
@@ -134,6 +147,10 @@ if [[ "${DRY_RUN}" == "1" ]]; then
 EOF
   exit 0
 fi
+
+# Ensure AWS HDK build_all.tcl / build_level_1_cl.tcl are present in $CL_DIR/build/scripts/
+ln -sfn "${HDK_SHELL_RESOLVED}/build/scripts/build_all.tcl" "${SCRIPT_DIR}/build_all.tcl"
+ln -sfn "${HDK_SHELL_RESOLVED}/build/scripts/build_level_1_cl.tcl" "${SCRIPT_DIR}/build_level_1_cl.tcl"
 
 cd "${SCRIPT_DIR}"
 "${CMD[@]}"

@@ -5,7 +5,7 @@
 
 // Top-level AWS EC2 F2 Small Shell Custom Logic wrapper for the CSAIL 2019 solver.
 // Connects only OCL AXI4-Lite (BAR0), clk_main_a0/rst_main_n, PCI IDs, and virtual LEDs;
-// all unused shell interfaces are tied off using official AWS F2 HDK templates.
+// all unused shell interfaces are tied off per AWS F2 HDK (`f2` branch) conventions.
 module cl_csail2019 #(
     parameter int EN_DDR = 0,
     parameter int EN_HBM = 0
@@ -13,20 +13,7 @@ module cl_csail2019 #(
     `include "cl_ports.vh"
 );
 
-  // Tie off unused AWS F2 Small Shell interfaces.
-  `include "unused_flr_template.inc"
-  `include "unused_ddr_template.inc"
-  `include "unused_cl_sda_template.inc"
-  `include "unused_sh_bar1_template.inc"
-  `include "unused_dma_pcis_template.inc"
-  `include "unused_pcim_template.inc"
-  `include "unused_apppf_irq_template.inc"
-
-  // PCIe identification registers expected by AWS Shell and host runtime.
-  assign cl_sh_id0 = `CL_SH_ID0;
-  assign cl_sh_id1 = `CL_SH_ID1;
-
-  // 2-FF active-low reset synchronizer for clk_main_a0.
+  // 2-FF active-low reset synchronizer for clk_main_a0 (declared before unused_ddr_template.inc).
   (* async_reg = "true", shreg_extract = "no" *) logic [1:0] rst_main_n_sync_q;
   logic rst_main_n_sync;
 
@@ -39,6 +26,66 @@ module cl_csail2019 #(
   end
 
   assign rst_main_n_sync = rst_main_n_sync_q[1];
+
+  // Tie off unused AWS F2 Small Shell interfaces using official HDK templates.
+  `include "unused_flr_template.inc"
+  `include "unused_ddr_template.inc"
+  `include "unused_cl_sda_template.inc"
+  `include "unused_dma_pcis_template.inc"
+  `include "unused_pcim_template.inc"
+  `include "unused_apppf_irq_template.inc"
+
+  // PCIe identification and global status signals expected by AWS Shell and host runtime.
+  assign cl_sh_id0     = `CL_SH_ID0;
+  assign cl_sh_id1     = `CL_SH_ID1;
+  assign cl_sh_status0 = 32'b0;
+  assign cl_sh_status1 = 32'b0;
+  assign cl_sh_status2 = 32'b0;
+
+  // Remaining PCIM outputs not covered by unused_pcim_template.inc.
+  assign cl_sh_pcim_awburst = 2'b0;
+  assign cl_sh_pcim_awcache = 4'b0;
+  assign cl_sh_pcim_awlock  = 1'b0;
+  assign cl_sh_pcim_awprot  = 3'b0;
+  assign cl_sh_pcim_awqos   = 4'b0;
+  assign cl_sh_pcim_wid     = 16'b0;
+  assign cl_sh_pcim_wuser   = 64'b0;
+  assign cl_sh_pcim_arburst = 2'b0;
+  assign cl_sh_pcim_arcache = 4'b0;
+  assign cl_sh_pcim_arlock  = 1'b0;
+  assign cl_sh_pcim_arprot  = 3'b0;
+  assign cl_sh_pcim_arqos   = 4'b0;
+
+  // Unused virtual JTAG, HBM APB monitor, and direct PCIe EP/RP outputs.
+  assign tdo = 1'b0;
+
+  assign hbm_apb_paddr_1   = 22'b0;
+  assign hbm_apb_pprot_1   = 3'b0;
+  assign hbm_apb_psel_1    = 1'b0;
+  assign hbm_apb_penable_1 = 1'b0;
+  assign hbm_apb_pwrite_1  = 1'b0;
+  assign hbm_apb_pwdata_1  = 32'b0;
+  assign hbm_apb_pstrb_1   = 4'b0;
+  assign hbm_apb_pready_1  = 1'b0;
+  assign hbm_apb_prdata_1  = 32'b0;
+  assign hbm_apb_pslverr_1 = 1'b0;
+
+  assign hbm_apb_paddr_0   = 22'b0;
+  assign hbm_apb_pprot_0   = 3'b0;
+  assign hbm_apb_psel_0    = 1'b0;
+  assign hbm_apb_penable_0 = 1'b0;
+  assign hbm_apb_pwrite_0  = 1'b0;
+  assign hbm_apb_pwdata_0  = 32'b0;
+  assign hbm_apb_pstrb_0   = 4'b0;
+  assign hbm_apb_pready_0  = 1'b0;
+  assign hbm_apb_prdata_0  = 32'b0;
+  assign hbm_apb_pslverr_0 = 1'b0;
+
+  assign PCIE_EP_TXP    = 8'b0;
+  assign PCIE_EP_TXN    = 8'b0;
+  assign PCIE_RP_PERSTN = 1'b0;
+  assign PCIE_RP_TXP    = 8'b0;
+  assign PCIE_RP_TXN    = 8'b0;
 
   logic _unused_cl_signals;
   assign _unused_cl_signals = &{

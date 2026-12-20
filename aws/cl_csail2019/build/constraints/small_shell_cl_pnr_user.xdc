@@ -1,32 +1,74 @@
 # Multi-SLR Physical Floorplanning Constraints for AWS EC2 F2 Small Shell (XCVU47P).
-# Production 3072-bit pure-XDC spatial bit-slice co-location across SLR0/SLR1/SLR2:
-#   SLR0: CLOCKREGION_X0Y0:CLOCKREGION_X7Y3  (2880 DSP48E2, 320 URAM288)
-#         tiles [0..10], columns [0..63] + per-col regs, URAM slices [0..14]  (270 URAM288)
-#   SLR1: CLOCKREGION_X0Y4:CLOCKREGION_X7Y7  (3072 DSP48E2, 320 URAM288) - hosts Small Shell OCL
-#         u_ocl_regs, tiles [11..20], columns [64..127] + per-col regs, URAM slices [15..28] (252 URAM288)
-#   SLR2: CLOCKREGION_X0Y8:CLOCKREGION_X7Y11 (3072 DSP48E2, 320 URAM288) - freed by Small Shell
-#         tiles [21..47], columns [128..191] + per-col regs, URAM slices [29..42] (252 URAM288)
-#
-# NOTE: For 3072-bit closure >=250 MHz across SLR boundaries, explicit SLR-crossing register
-# stages should also be inserted between squarer_slice and horner_reducer / on state_q broadcast
-# if place_design reveals SLL slack limits on inter-SLR nets.
+# Legal Small Shell child pblock ranges copied verbatim from AWS F2 HDK
+# cl_dram_hbm_dma/build/constraints/small_shell_cl_pnr_user.xdc to avoid HDPR-23
+# overlap with static shell regions, combined with spatial bit-slice co-location:
+#   SLR0: tiles [0..10],  columns [0..63] + per-col regs,    URAM slices [0..14]
+#   SLR1: u_ocl_regs, tiles [11..20], columns [64..127] + per-col regs, URAM slices [15..28]
+#   SLR2: tiles [21..47], columns [128..191] + per-col regs, URAM slices [29..42]
 
-create_pblock pblock_CL_SLR0
-resize_pblock [get_pblocks pblock_CL_SLR0] -add {CLOCKREGION_X0Y0:CLOCKREGION_X7Y3}
-set_property PARENT [get_pblocks pblock_CL] [get_pblocks pblock_CL_SLR0]
-
-create_pblock pblock_CL_SLR1
-resize_pblock [get_pblocks pblock_CL_SLR1] -add {CLOCKREGION_X0Y4:CLOCKREGION_X7Y7}
-set_property PARENT [get_pblocks pblock_CL] [get_pblocks pblock_CL_SLR1]
-
+###############################################################################
+# Child Pblock in SLR2
+###############################################################################
 create_pblock pblock_CL_SLR2
-resize_pblock [get_pblocks pblock_CL_SLR2] -add {CLOCKREGION_X0Y8:CLOCKREGION_X7Y11}
-set_property PARENT [get_pblocks pblock_CL] [get_pblocks pblock_CL_SLR2]
+resize_pblock pblock_CL_SLR2 -add {CLOCKREGION_X0Y8:CLOCKREGION_X7Y11}
+set_property parent pblock_CL [get_pblocks pblock_CL_SLR2]
 
-# Anchor AXI4-Lite OCL register bank into SLR1 next to the Small Shell OCL boundary.
+###############################################################################
+# Child Pblock in SLR1 (Small Shell OCL side; exact legal non-static CRs)
+###############################################################################
+create_pblock pblock_CL_SLR1
+resize_pblock pblock_CL_SLR1 -add {CLOCKREGION_X0Y4:CLOCKREGION_X3Y7}
+resize_pblock pblock_CL_SLR1 -add {CLOCKREGION_X5Y4:CLOCKREGION_X5Y7}
+resize_pblock pblock_CL_SLR1 -add {CLOCKREGION_X4Y6:CLOCKREGION_X4Y7}
+resize_pblock pblock_CL_SLR1 -add {CLOCKREGION_X4Y4:CLOCKREGION_X4Y4}
+resize_pblock pblock_CL_SLR1 -add {SLICE_X122Y300:SLICE_X145Y359 \
+                                   DSP48E2_X16Y114:DSP48E2_X19Y137 \
+                                   RAMB18_X9Y120:RAMB18_X9Y143 \
+                                   RAMB36_X9Y60:RAMB36_X9Y71 \
+                                   URAM288_X2Y80:URAM288_X2Y95}
+resize_pblock pblock_CL_SLR1 -add {RAMB18_X8Y120:RAMB18_X8Y143 \
+                                   RAMB36_X8Y60:RAMB36_X8Y71}
+set_property SNAPPING_MODE ON [get_pblocks pblock_CL_SLR1]
+set_property parent pblock_CL [get_pblocks pblock_CL_SLR1]
+
+###############################################################################
+# Child Pblock in SLR0 (exact legal non-static CRs)
+###############################################################################
+create_pblock pblock_CL_SLR0
+resize_pblock pblock_CL_SLR0 -add {CLOCKREGION_X0Y0:CLOCKREGION_X3Y3}
+resize_pblock pblock_CL_SLR0 -add {CLOCKREGION_X4Y0:CLOCKREGION_X7Y0}
+resize_pblock pblock_CL_SLR0 -add {CLOCKREGION_X4Y3:CLOCKREGION_X4Y3}
+resize_pblock pblock_CL_SLR0 -add {CLOCKREGION_X6Y1:CLOCKREGION_X6Y1}
+resize_pblock pblock_CL_SLR0 -add {CLOCKREGION_X5Y1:CLOCKREGION_X5Y3}
+resize_pblock pblock_CL_SLR0 -add {SLICE_X120Y120:SLICE_X145Y179 \
+                                   DSP48E2_X16Y42:DSP48E2_X19Y65 \
+                                   RAMB18_X8Y48:RAMB18_X9Y71 \
+                                   RAMB36_X8Y24:RAMB36_X9Y35 \
+                                   URAM288_X2Y32:URAM288_X2Y47}
+resize_pblock pblock_CL_SLR0 -add {SLICE_X118Y60:SLICE_X145Y119 \
+                                   DSP48E2_X16Y18:DSP48E2_X19Y41 \
+                                   RAMB18_X8Y24:RAMB18_X9Y47 \
+                                   RAMB36_X8Y12:RAMB36_X9Y23 \
+                                   URAM288_X2Y16:URAM288_X2Y31}
+resize_pblock pblock_CL_SLR0 -add {SLICE_X206Y60:SLICE_X219Y119 \
+                                   DSP48E2_X30Y18:DSP48E2_X30Y41 \
+                                   RAMB18_X12Y24:RAMB18_X12Y47 \
+                                   RAMB36_X12Y12:RAMB36_X12Y23}
+resize_pblock pblock_CL_SLR0 -add {SLICE_X221Y60:SLICE_X232Y119 \
+                                   DSP48E2_X31Y18:DSP48E2_X31Y41 \
+                                   RAMB18_X13Y24:RAMB18_X13Y47 \
+                                   RAMB36_X13Y12:RAMB36_X13Y23 \
+                                   BUFG_GT_X1Y24:BUFG_GT_X1Y47 \
+                                   BUFG_GT_SYNC_X1Y15:BUFG_GT_SYNC_X1Y29 \
+                                   GTYE4_COMMON_X1Y1:GTYE4_COMMON_X1Y1 \
+                                   GTYE4_CHANNEL_X1Y4:GTYE4_CHANNEL_X1Y7}
+set_property parent pblock_CL [get_pblocks pblock_CL_SLR0]
+
+###############################################################################
+# Module & Spatial Bit-Slice Mapping
+###############################################################################
 add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -filter {IS_PRIMITIVE == 1 && REF_NAME != GND && REF_NAME != VCC && NAME =~ *u_ocl_regs/*}]
 
-# Spatially co-locate squarer tiles, Horner column compressors, per-column registers, and URAM slices.
 add_cells_to_pblock [get_pblocks pblock_CL_SLR0] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME != GND && REF_NAME != VCC} {.*(gen_tile\[([0-9]|10)\]|gen_col\[([0-9]|[1-5][0-9]|6[0-3])\]\.u_col_sum|(partial_col_q|acc_q|x_lo_q)_reg(_n_0_)?\[([0-9]|[1-5][0-9]|6[0-3])\]|gen_slice\[([0-9]|1[0-4])\]\.u_slice).*}]
 add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME != GND && REF_NAME != VCC} {.*(gen_tile\[(1[1-9]|20)\]|gen_col\[(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\]\.u_col_sum|(partial_col_q|acc_q|x_lo_q)_reg(_n_0_)?\[(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\]|gen_slice\[(1[5-9]|2[0-8])\]\.u_slice).*}]
 add_cells_to_pblock [get_pblocks pblock_CL_SLR2] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME != GND && REF_NAME != VCC} {.*(gen_tile\[(2[1-9]|3[0-9]|4[0-7])\]|gen_col\[(12[89]|1[3-8][0-9]|19[01])\]\.u_col_sum|(partial_col_q|acc_q|x_lo_q)_reg(_n_0_)?\[(12[89]|1[3-8][0-9]|19[01])\]|gen_slice\[(29|3[0-9]|4[0-2])\]\.u_slice).*}]
