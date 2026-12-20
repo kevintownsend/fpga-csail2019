@@ -1,10 +1,10 @@
 # Multi-SLR Physical Floorplanning Constraints for AWS EC2 F2 Small Shell (XCVU47P).
 # Legal Small Shell child pblock ranges copied verbatim from AWS F2 HDK
 # cl_dram_hbm_dma/build/constraints/small_shell_cl_pnr_user.xdc to avoid HDPR-23
-# overlap with static shell regions, combined with spatial bit-slice co-location:
-#   SLR0: tiles [0..10],  columns [0..63] + per-col regs,    URAM slices [0..14]
-#   SLR1: u_ocl_regs, tiles [11..20], columns [64..127] + per-col regs, URAM slices [15..28]
-#   SLR2: tiles [21..47], columns [128..191] + per-col regs, URAM slices [29..42]
+# overlap with static shell regions, combined with URAM-aligned SLR bit-slice anchoring:
+#   SLR0: URAM slices [0..14] (270), cols [0..67],   tiles [0..10],  state_slr0_q
+#   SLR1: u_ocl_regs, URAM [15..28] (252), cols [68..129], tiles [11..20], state_slr1_q
+#   SLR2: URAM slices [29..42] (252), cols [130..191], tiles [21..47] + u_top_mul, state_slr2_q
 
 ###############################################################################
 # Child Pblock in SLR2
@@ -65,10 +65,36 @@ resize_pblock pblock_CL_SLR0 -add {SLICE_X221Y60:SLICE_X232Y119 \
 set_property parent pblock_CL [get_pblocks pblock_CL_SLR0]
 
 ###############################################################################
-# Module & Spatial Bit-Slice Mapping
+# Module & URAM-Aligned SLR Bit-Slice Mapping
+# Anchor u_ocl_regs in SLR1 (Small Shell OCL side), align the 774 URAM288
+# primitives with exact matching col_compressor / register / squarer-tile
+# hierarchies, and co-locate each replicated state_slr*_q bank in its SLR.
+# Using hierarchical module anchors (u_col_sum, u_lo_sum, u_hi_sum, u_mul)
+# avoids splitting merged leaf LUT/CARRY8 cones across SLR boundaries.
 ###############################################################################
-add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -filter {IS_PRIMITIVE == 1 && REF_NAME != GND && REF_NAME != VCC && NAME =~ *u_ocl_regs/*}]
+add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -regexp {.*u_ocl_regs$}]
 
-add_cells_to_pblock [get_pblocks pblock_CL_SLR0] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME != GND && REF_NAME != VCC} {.*(gen_tile\[([0-9]|10)\]|gen_col\[([0-9]|[1-5][0-9]|6[0-3])\]\.u_col_sum|(partial_col_q|acc_q|x_lo_q)_reg(_n_0_)?\[([0-9]|[1-5][0-9]|6[0-3])\]|gen_slice\[([0-9]|1[0-4])\]\.u_slice).*}]
-add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME != GND && REF_NAME != VCC} {.*(gen_tile\[(1[1-9]|20)\]|gen_col\[(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\]\.u_col_sum|(partial_col_q|acc_q|x_lo_q)_reg(_n_0_)?\[(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\]|gen_slice\[(1[5-9]|2[0-8])\]\.u_slice).*}]
-add_cells_to_pblock [get_pblocks pblock_CL_SLR2] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME != GND && REF_NAME != VCC} {.*(gen_tile\[(2[1-9]|3[0-9]|4[0-7])\]|gen_col\[(12[89]|1[3-8][0-9]|19[01])\]\.u_col_sum|(partial_col_q|acc_q|x_lo_q)_reg(_n_0_)?\[(12[89]|1[3-8][0-9]|19[01])\]|gen_slice\[(29|3[0-9]|4[0-2])\]\.u_slice).*}]
+# Exact URAM288 bit-slice anchoring (270 / 252 / 252)
+add_cells_to_pblock [get_pblocks pblock_CL_SLR0] [get_cells -hier -regexp -filter {REF_NAME == URAM288} {.*gen_slice\[([0-9]|1[0-4])\]\.u_slice.*}]
+add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -regexp -filter {REF_NAME == URAM288} {.*gen_slice\[(1[5-9]|2[0-8])\]\.u_slice.*}]
+add_cells_to_pblock [get_pblocks pblock_CL_SLR2] [get_cells -hier -regexp -filter {REF_NAME == URAM288} {.*gen_slice\[(29|3[0-9]|4[0-2])\]\.u_slice.*}]
+
+# Exact URAM-aligned reducer column compressors (0..67 / 68..129 / 130..191)
+add_cells_to_pblock [get_pblocks pblock_CL_SLR0] [get_cells -hier -regexp {.*gen_col\[([0-9]|[1-5][0-9]|6[0-7])\]\.u_col_sum$}]
+add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -regexp {.*gen_col\[(6[89]|[7-9][0-9]|1[01][0-9]|12[0-9])\]\.u_col_sum$}]
+add_cells_to_pblock [get_pblocks pblock_CL_SLR2] [get_cells -hier -regexp {.*gen_col\[(1[3-8][0-9]|19[01])\]\.u_col_sum$}]
+
+# Matching per-column registers + per-SLR replicated state_slr*_q banks
+add_cells_to_pblock [get_pblocks pblock_CL_SLR0] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ FD*} {.*((partial_col_q|acc_q|x_lo_q)_reg(_n_0_)?\[([0-9]|[1-5][0-9]|6[0-7])\]|state_slr0_q_reg).*}]
+add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ FD*} {.*((partial_col_q|acc_q|x_lo_q)_reg(_n_0_)?\[(6[89]|[7-9][0-9]|1[01][0-9]|12[0-9])\]|state_slr1_q_reg).*}]
+add_cells_to_pblock [get_pblocks pblock_CL_SLR2] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ FD*} {.*((partial_col_q|acc_q|x_lo_q)_reg(_n_0_)?\[(1[3-8][0-9]|19[01])\]|state_slr2_q_reg).*}]
+
+# Balanced squarer tiles anchored at module hierarchy (matches limbs_in_slr0/1/2)
+add_cells_to_pblock [get_pblocks pblock_CL_SLR0] [get_cells -hier -regexp {.*gen_tile\[([0-9]|10)\]\.(u_lo_sum|u_hi_sum|gen_mul\[[0-9]+\]\.u_mul)$}]
+add_cells_to_pblock [get_pblocks pblock_CL_SLR0] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ FD*} {.*gen_tile\[([0-9]|10)\]\.is_(lo|hi)_s1_q_reg.*}]
+
+add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -regexp {.*gen_tile\[(1[1-9]|20)\]\.(u_lo_sum|u_hi_sum|gen_mul\[[0-9]+\]\.u_mul)$}]
+add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ FD*} {.*gen_tile\[(1[1-9]|20)\]\.is_(lo|hi)_s1_q_reg.*}]
+
+add_cells_to_pblock [get_pblocks pblock_CL_SLR2] [get_cells -hier -regexp {.*(gen_tile\[(2[1-9]|3[0-9]|4[0-7])\]\.(u_lo_sum|u_hi_sum|gen_mul\[[0-9]+\]\.u_mul)|u_top_mul)$}]
+add_cells_to_pblock [get_pblocks pblock_CL_SLR2] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ FD*} {.*gen_tile\[(2[1-9]|3[0-9]|4[0-7])\]\.is_(lo|hi)_s1_q_reg.*}]

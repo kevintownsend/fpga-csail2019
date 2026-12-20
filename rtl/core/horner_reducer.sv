@@ -30,6 +30,8 @@ module horner_reducer #(
     input  logic                                    rd_en,
     input  logic                                    oreg_en,
     input  logic [PHASE_W-1:0]                      rd_phase,
+    input  logic                                    sum_s1_en,
+    input  logic [PHASE_W-1:0]                      sum_s1_phase,
     input  logic                                    acc_sum_en,
     input  logic [PHASE_W-1:0]                      acc_phase,
     input  logic                                    acc_norm_en,
@@ -103,7 +105,7 @@ module horner_reducer #(
     end
   end
 
-  always_ff @(posedge clk or negedge rst_n) begin
+  always_ff @(posedge clk) begin
     if (!rst_n) begin
       a_lo_q    <= '0;
       is_last_q <= 1'b0;
@@ -166,7 +168,7 @@ module horner_reducer #(
     end
   endgenerate
 
-  // Stage 3: Column compression from OREG outputs + a_lo_q + x_lo into partial_col_q.
+  // Stage 3: Pipelined column compression from OREG outputs + a_lo_q + x_lo into partial_col_q.
   genvar g_j;
   generate
     for (g_j = 0; g_j < BASE_LIMBS; g_j = g_j + 1) begin : gen_col
@@ -174,23 +176,28 @@ module horner_reducer #(
 
       for (g_b = 0; g_b < NUM_BANKS; g_b = g_b + 1) begin : gen_bank_in
         assign sum_in[2 * g_b] =
-            bank_pa_valid[g_b][acc_phase] ?
+            bank_pa_valid[g_b][sum_s1_phase] ?
             S_LIMB_W'(port_a_out[g_b][g_j * LIMB_W +: LIMB_W]) : '0;
         assign sum_in[(2 * g_b) + 1] =
-            bank_pb_valid[g_b][acc_phase] ?
+            bank_pb_valid[g_b][sum_s1_phase] ?
             S_LIMB_W'(port_b_out[g_b][g_j * LIMB_W +: LIMB_W]) : '0;
       end
 
       assign sum_in[2 * NUM_BANKS] =
-          (acc_phase == '0) ? S_LIMB_W'(a_lo_q[g_j]) : '0;
+          (sum_s1_phase == '0) ? S_LIMB_W'(a_lo_q[g_j]) : '0;
       assign sum_in[(2 * NUM_BANKS) + 1] =
-          ((acc_phase == '0) && is_last_q) ? x_lo[g_j] : '0;
+          ((sum_s1_phase == '0) && is_last_q) ? x_lo[g_j] : '0;
 
       col_compressor #(
           .NUM_INPUTS (NUM_PHASE_IN),
           .IN_W       (S_LIMB_W),
-          .OUT_W      (ACC_COL_W)
+          .OUT_W      (ACC_COL_W),
+          .PIPELINED  (1'b1),
+          .NUM_GROUPS (4)
       ) u_col_sum (
+          .clk     (clk),
+          .rst_n   (rst_n),
+          .en      (sum_s1_en),
           .in_vals (sum_in),
           .sum_out (phase_sum[g_j])
       );
@@ -209,7 +216,7 @@ module horner_reducer #(
     next_acc_comb[BASE_LIMBS] = LIMB_BITS'(carry_acc_comb);
   end
 
-  always_ff @(posedge clk or negedge rst_n) begin
+  always_ff @(posedge clk) begin
     if (!rst_n) begin
       acc_q         <= '0;
       partial_col_q <= '0;
