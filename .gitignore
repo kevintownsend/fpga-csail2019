@@ -52,7 +52,8 @@ venv/
 *.so
 *.a
 *.out
-aws/*/software/runtime/test_csail2019*
+aws/*/software/runtime/test_csail2019
+aws/*/software/runtime/test_csail2019_mock
 sw/build/
 /build/
 

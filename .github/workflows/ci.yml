@@ -1,0 +1,198 @@
+name: CI
+
+on:
+  push:
+    branches: [main, development]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint (Python, Shell, RTL)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install lint tools
+        run: |
+          pip install --disable-pip-version-check ruff
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends verilator shellcheck
+
+      - name: Python syntax and lint (model, sw)
+        run: |
+          python3 -m compileall -q model sw
+          ruff check --line-length 120 --select E,F,W model sw
+
+      - name: Shell syntax, shellcheck, and F2 build dry-run
+        run: |
+          SCRIPTS=(
+            sim/scripts/run_sim.sh
+            aws/cl_csail2019/verif/scripts/run_ocl_sim.sh
+            aws/cl_csail2019/build/scripts/run_ooc.sh
+            aws/cl_csail2019/build/scripts/build_f2_afi.sh
+          )
+          for s in "${SCRIPTS[@]}"; do
+            bash -n "$s"
+          done
+          shellcheck -S warning "${SCRIPTS[@]}"
+          ./aws/cl_csail2019/build/scripts/build_f2_afi.sh --dry-run
+
+      - name: Verilator RTL lint (core tiny128, cl tiny128 m0/m1, cl 3072-bit)
+        run: |
+          CORE_RTL=(
+            rtl/include/csail2019_pkg.sv
+            rtl/primitives/limb_mul_dsp48.sv
+            rtl/primitives/col_compressor.sv
+            rtl/primitives/tdp_ram_slice.sv
+            rtl/primitives/reduction_table_bank.sv
+            rtl/core/squarer_slice.sv
+            rtl/core/horner_reducer.sv
+            rtl/core/csail2019_solver_core.sv
+          )
+          CL_RTL=(
+            "${CORE_RTL[@]}"
+            aws/cl_csail2019/design/csail2019_ocl_regs.sv
+            aws/cl_csail2019/design/csail2019_ocl_top.sv
+            aws/cl_csail2019/design/cl_csail2019.sv
+          )
+          verilator --lint-only -Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM \
+            -GMOD_BITS=128 -GFOLD_FACTOR=4 -GTABLE_CHUNK_W=8 -GREAD_PHASES=1 \
+            --top-module csail2019_solver_core \
+            "${CORE_RTL[@]}"
+          for rom_mode in 0 1; do
+            verilator --lint-only -Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL \
+              -DCSAIL_MOD_BITS=128 -DCSAIL_FOLD_FACTOR=4 -DCSAIL_TABLE_CHUNK_W=8 \
+              -DCSAIL_READ_PHASES=1 -DCSAIL_TABLE_ROM_MODE="${rom_mode}" \
+              +incdir+aws/cl_csail2019/design +incdir+aws/cl_csail2019/verif/stubs \
+              --top-module cl_csail2019 \
+              "${CL_RTL[@]}"
+          done
+          verilator --lint-only -Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL \
+            -DCSAIL_MOD_BITS=3072 -DCSAIL_FOLD_FACTOR=6 -DCSAIL_TABLE_CHUNK_W=9 \
+            -DCSAIL_READ_PHASES=2 -DCSAIL_TABLE_ROM_MODE=0 \
+            +incdir+aws/cl_csail2019/design +incdir+aws/cl_csail2019/verif/stubs \
+            --top-module cl_csail2019 \
+            "${CL_RTL[@]}"
+
+  python-and-c:
+    name: Tests (Model, C11 Runtime, Python SW)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install C toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc clang make
+
+      - name: Run golden reference model tests
+        run: python3 -m unittest discover -s model -v
+
+      - name: Build and test mock C11 runtime (GCC)
+        run: make -C aws/cl_csail2019/software/runtime CC=gcc MOCK=1 clean all test
+
+      - name: Build and test mock C11 runtime (Clang)
+        run: make -C aws/cl_csail2019/software/runtime CC=clang MOCK=1 clean all test
+
+      - name: Run host software unit tests
+        run: python3 -m unittest discover -s sw -v
+
+  rtl-sim-core:
+    name: RTL Sim Core (${{ matrix.preset }} m${{ matrix.rom_mode }} p${{ matrix.read_phases }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - preset: tiny128
+            rom_mode: 0
+            read_phases: 1
+          - preset: tiny128
+            rom_mode: 1
+            read_phases: 1
+          - preset: tiny128
+            rom_mode: 0
+            read_phases: 2
+          - preset: small256
+            rom_mode: 0
+            read_phases: 2
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install Verilator and C++ toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends verilator g++ make
+
+      - name: Run solver core Verilator simulation
+        run: |
+          ./sim/scripts/run_sim.sh \
+            --sim verilator \
+            --preset "${{ matrix.preset }}" \
+            --rom-mode "${{ matrix.rom_mode }}" \
+            --read-phases "${{ matrix.read_phases }}"
+
+  rtl-sim-ocl:
+    name: RTL Sim OCL (${{ matrix.preset }} m${{ matrix.rom_mode }} p${{ matrix.read_phases }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - preset: tiny128
+            rom_mode: 0
+            read_phases: 1
+          - preset: tiny128
+            rom_mode: 1
+            read_phases: 2
+          - preset: small256
+            rom_mode: 0
+            read_phases: 2
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install Verilator and C++ toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends verilator g++ make
+
+      - name: Run OCL wrapper Verilator simulation and cl_csail2019 lint
+        run: |
+          ./aws/cl_csail2019/verif/scripts/run_ocl_sim.sh \
+            --sim verilator \
+            --preset "${{ matrix.preset }}" \
+            --rom-mode "${{ matrix.rom_mode }}" \
+            --read-phases "${{ matrix.read_phases }}" \
+            --lint-cl

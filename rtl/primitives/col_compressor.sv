@@ -53,10 +53,11 @@ module col_compressor #(
         end
       end
 
+      logic _unused_rst;
+      assign _unused_rst = &{1'b0, rst_n};
+
       always_ff @(posedge clk) begin
-        if (!rst_n) begin
-          grp_sum_q <= '0;
-        end else if (en) begin
+        if (en) begin
           grp_sum_q <= grp_sum_comb;
         end
       end

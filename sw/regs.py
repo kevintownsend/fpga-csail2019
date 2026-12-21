@@ -123,7 +123,7 @@ def encode_build_id(cfg: SolverConfig, read_phases: int = 1) -> int:
 
 def encode_clk_cfg(cfg: SolverConfig, read_phases: int = 1, clk_cfg_id: int = 0) -> int:
     """Encode CLK_CFG word identically to csail2019_ocl_regs.sv."""
-    cyc_per_iter = cfg.fold_factor * (read_phases + 4) + 3
+    cyc_per_iter = cfg.fold_factor * (read_phases + 4) + 4
     return (
         ((cfg.mod_bits & 0xFFF) << 20)
         | ((cyc_per_iter & 0xFF) << 12)

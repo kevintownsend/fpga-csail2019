@@ -1,6 +1,6 @@
 # Architecture Specification
 
-> **Status:** v1.0 Implemented Architecture — Core RTL, AWS F2 Small Shell wrapper, C11/Python runtime, and verification suites are implemented and verified locally. Locked 3072-bit production defaults in [`cl_csail2019_defines.vh`](../aws/cl_csail2019/design/cl_csail2019_defines.vh): `MOD_BITS=3072`, `FOLD_FACTOR=6`, `TABLE_CHUNK_W=9`, `READ_PHASES=2`, `TABLE_ROM_MODE=0`, **`CYC_PER_ITER=39`** (`3,121 DSP48E2`, `774 URAM288`). Full 3072-bit AWS F2 Small Shell timing closure on `XCVU47P` is actively in progress.
+> **Status:** v1.0 Implemented Architecture — Core RTL, AWS F2 Small Shell wrapper, C11/Python runtime, and verification suites are implemented and verified locally. Locked 3072-bit production defaults in [`cl_csail2019_defines.vh`](../aws/cl_csail2019/design/cl_csail2019_defines.vh): `MOD_BITS=3072`, `FOLD_FACTOR=6`, `TABLE_CHUNK_W=9`, `READ_PHASES=2`, `TABLE_ROM_MODE=0`, **`CYC_PER_ITER=40`** (`3,121 DSP48E2`, `774 URAM288`). Full 3072-bit AWS F2 Small Shell timing closure on `XCVU47P` is actively in progress.
 
 ## 1. Problem Specification
 
@@ -107,36 +107,37 @@ To balance `DSP48E2` demand across all $M$ cycles, cycle $m \in \{0, \dots, M-1\
 
 Both $M = 4$ and $M = 6$ are supported via the compile-time parameter `FOLD_FACTOR` so Vivado OOC synthesis determines which achieves lower $T_{\text{sq}} = N_{\text{cyc}} \cdot T_{\text{clk}}$.
 
-### 4.2 3-Stage Pipelined Squarer, Per-SLR State Replication & Overlapped Horner Schedule
+### 4.2 4-Stage Pipelined Squarer, Per-SLR State Replication & Overlapped Horner Schedule
 
 To prevent 3,281-bit operand broadcast across SLRs and keep combinational adder depths short at 250 MHz:
 
-- **Per-SLR replicated operand banks ([`csail2019_solver_core.sv`](../rtl/core/csail2019_solver_core.sv)):** Instead of a single global `state_q`, the solver maintains three identical banks (`state_slr0_q`, `state_slr1_q`, `state_slr2_q`, marked `keep` and `equivalent_register_removal = "no"`) updated in lockstep on `iter_complete` and `state_wr_en`. Each squarer tile reads strictly from its local SLR copy (`limbs_in_slr0/1/2`); host readback reads `state_slr1_q` locally in `SLR1`.
-- **3-stage pipelined squarer ([`squarer_slice.sv`](../rtl/core/squarer_slice.sv)):**
-  1. **Stage 1 (`en_s1`):** Static $M$-to-1 operand muxes from local SLR state copy → `PREG = 1` `DSP48E2` multipliers (`limb_mul_dsp48`).
-  2. **Stage 2 (`en_s2`):** Stage 1 of pipelined [`col_compressor.sv`](../rtl/primitives/col_compressor.sv) (`PIPELINED = 1, NUM_GROUPS = 8`) registers 8 partial group sums per `u_lo_sum`/`u_hi_sum` tree (plus `d0_s2_q` and `top_prod_s2_q`).
-  3. **Stage 3 (`en_s3`):** Final 8-input sum → 3-digit `(a, b, d)` split → local neighbor sum (`lo_next`/`hi_next`) → registered `hi_limbs_q`/`lo_limbs_q`.
+- **Per-SLR replicated operand banks ([`csail2019_solver_core.sv`](../rtl/core/csail2019_solver_core.sv)):** Instead of a single global `state_q`, the solver maintains three identical banks (`state_slr0_q`, `state_slr1_q`, `state_slr2_q`, marked `equivalent_register_removal = "no"`) updated in lockstep on `iter_complete` and `state_wr_en`. Each squarer tile reads strictly from its local SLR copy (`limbs_in_slr0/1/2`); host readback reads `state_slr1_q` locally in `SLR1`.
+- **4-stage pipelined squarer ([`squarer_slice.sv`](../rtl/core/squarer_slice.sv)):** Each tile keeps local `slice_m_tile_q`, `en_s1_tile_q`, and `en_s2_tile_q` control registers (mirrored for `u_top_mul` in `SLR2`), eliminating high-fanout cross-SLR control nets into `DSP48E2` slices:
+  1. **Stage 0 (`en_s1_pre`):** Local `slice_m_tile_q` → static $M$-to-1 operand muxes from local SLR state copy → `AREG/BREG` input registers inside [`limb_mul_dsp48.sv`](../rtl/primitives/limb_mul_dsp48.sv) (plus `is_lo_s0_q`/`is_hi_s0_q`).
+  2. **Stage 1 (`en_s1_tile_q`):** `DSP48E2` multiply → `PREG` output register (plus `is_lo_s1_q`/`is_hi_s1_q`).
+  3. **Stage 2 (`en_s2_tile_q`):** Stage 1 of pipelined [`col_compressor.sv`](../rtl/primitives/col_compressor.sv) (`PIPELINED = 1, NUM_GROUPS = 8`) registers 8 partial group sums per `u_lo_sum`/`u_hi_sum` tree (plus `d0_s2_q` and `top_prod_s2_q`).
+  4. **Stage 3 (`en_s3`):** Final 8-input sum → 3-digit `(a, b, d)` split → local neighbor sum (`lo_next`/`hi_next`) → registered `hi_limbs_q`/`lo_limbs_q`.
 - **Multi-phase Horner reducer ([`horner_reducer.sv`](../rtl/core/horner_reducer.sv)):** On reduction step $m$, the redundant accumulator `acc_q` shifts left by $K_L$ limbs: its top $K_L + 1$ limbs $A_{\text{hi}}$ sum with $H_m$ (plus any 2-limb lower-window spill on $m = M-1$), pass through a 1-limb local carry split into `reduce_limbs` ($K_L + 3$) 17-bit limbs `vp_m`, and index the shared True Dual-Port `URAM288` bank over `READ_PHASES` cycles:
   `rd_en` → `oreg_en` → `sum_s1_en` (Stage 1 of pipelined `u_col_sum`, `NUM_GROUPS = 4`) → `acc_sum_en` (Stage 2 + `partial_col_q` accumulation) → `acc_norm_en` (1-limb local carry normalization restoring every limb to $\le 65{,}609 < 2^{17}$).
 
-Because the squarer steps high-to-low across $M$ windows ($H_0, \dots, H_{M-1}$), the 3-stage squarer for slice $m+1$ overlaps cleanly inside slice $m$'s Horner phase at `sub = READ_PHASES + 1, +2, +3` with zero extra loop bubbles:
+Because the squarer steps high-to-low across $M$ windows ($H_0, \dots, H_{M-1}$), the 4-stage squarer for slice $m+1$ loads `slice_m_tile_q` at `sub = 0` and overlaps cleanly inside slice $m$'s Horner phase at `sub = READ_PHASES, +1, +2, +3` with zero extra per-slice bubbles:
 
 ```text
-Setup (3 cyc):  PH_S0_1 [S0.1] -> PH_S0_2 [S0.2] -> PH_S0_3 [S0.3]
+Setup (4 cyc):  PH_S0_0 [S0.0] -> PH_S0_1 [S0.1] -> PH_S0_2 [S0.2] -> PH_S0_3 [S0.3]
 Each slice m (READ_PHASES + 4 cycles, e.g. 6 cycles for READ_PHASES = 2):
-  sub=0: [rd ph0] [x_lo]
+  sub=0: [rd ph0] [x_lo] [load slice_m_tile_q]
   sub=1: [rd ph1] [oreg ph0]
-  sub=2:          [oreg ph1] [sum_s1 ph0]
-  sub=3:                     [sum_s1 ph1] [acc_sum ph0] [S_{m+1}.1]
-  sub=4:                                  [acc_sum ph1] [S_{m+1}.2]
-  sub=5:                                                [acc_norm]  [S_{m+1}.3]
+  sub=2:          [oreg ph1] [sum_s1 ph0] [S_{m+1}.0 (en_s1_pre)]
+  sub=3:                     [sum_s1 ph1] [acc_sum ph0] [S_{m+1}.1 (en_s1_tile_q)]
+  sub=4:                                  [acc_sum ph1] [S_{m+1}.2 (en_s2_tile_q)]
+  sub=5:                                                [acc_norm]  [S_{m+1}.3 (en_s3)]
 ```
 
 Total loop latency per sequential squaring:
 
-$$N_{\text{cyc}} = M \cdot (\text{READ\_PHASES} + 4) + 3$$
+$$N_{\text{cyc}} = M \cdot (\text{READ\_PHASES} + 4) + 4$$
 
-For the locked 3072-bit default (`M = 6`, `READ_PHASES = 2`), **`CYC_PER_ITER = 39` cycles/squaring** (`~6.41M sq/s` at 250 MHz). The schedule decoder in `csail2019_solver_core.sv` is intentionally decoupled from external `start`/`soft_reset` (clearing `acc_q`/`partial_col_q` whenever `fsm_state_q != STATE_RUN` and during `PH_S0_1`) so host-control nets never feed combinational datapath cones.
+For the locked 3072-bit default (`M = 6`, `READ_PHASES = 2`), **`CYC_PER_ITER = 40` cycles/squaring** (`~6.25M sq/s` at 250 MHz). The schedule decoder in `csail2019_solver_core.sv` is intentionally decoupled from external `start`/`soft_reset` (clearing `acc_q`/`partial_col_q` and setting `slice_m_tile_q = 0` whenever `fsm_state_q != STATE_RUN`) so host-control nets never feed combinational datapath cones.
 
 ### 4.3 True Dual-Port `URAM288` Table-Based Modular Reduction
 
@@ -168,7 +169,7 @@ Two compile-time table modes are supported via `TABLE_ROM_MODE`:
 | `TABLE_CHUNK_W` | `9` | `9` | Reduction lookup chunk width $c$ (512- + 256-entry tables per limb) |
 | `READ_PHASES` | `1` | `2` | Multi-phase TDP reads per Horner step (`4` tables/bank at `p=2`) |
 | `TABLE_ROM_MODE` | `0` | `0` | `0`: runtime-loadable memory; `1`: compile-time initialized ROM |
-| `CYC_PER_ITER` | derived | `39` | `FOLD_FACTOR * (READ_PHASES + 4) + 3` cycles per squaring |
+| `CYC_PER_ITER` | derived | `40` | `FOLD_FACTOR * (READ_PHASES + 4) + 4` cycles per squaring |
 
 ---
 
