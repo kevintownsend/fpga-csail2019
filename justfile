@@ -149,6 +149,66 @@ f2-reset:
 # Local Verification (No F2 Instance / aws-fpga Required)
 # ---------------------------------------------------------------------------
 
+# Run Python, shell, and Verilator RTL lint checks (mirrors GitHub Actions CI)
+lint:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    python3 -m compileall -q model sw
+    if command -v ruff >/dev/null 2>&1; then
+      ruff check --line-length 120 --select E,F,W model sw
+    else
+      echo "[lint] ruff not installed; skipping Python style lint"
+    fi
+    SCRIPTS=(
+      sim/scripts/run_sim.sh
+      aws/cl_csail2019/verif/scripts/run_ocl_sim.sh
+      aws/cl_csail2019/build/scripts/run_ooc.sh
+      aws/cl_csail2019/build/scripts/build_f2_afi.sh
+    )
+    for s in "${SCRIPTS[@]}"; do
+      bash -n "$s"
+    done
+    if command -v shellcheck >/dev/null 2>&1; then
+      shellcheck -S warning "${SCRIPTS[@]}"
+    else
+      echo "[lint] shellcheck not installed; skipping shellcheck"
+    fi
+    ./aws/cl_csail2019/build/scripts/build_f2_afi.sh --dry-run
+    CORE_RTL=(
+      rtl/include/csail2019_pkg.sv
+      rtl/primitives/limb_mul_dsp48.sv
+      rtl/primitives/col_compressor.sv
+      rtl/primitives/tdp_ram_slice.sv
+      rtl/primitives/reduction_table_bank.sv
+      rtl/core/squarer_slice.sv
+      rtl/core/horner_reducer.sv
+      rtl/core/csail2019_solver_core.sv
+    )
+    CL_RTL=(
+      "${CORE_RTL[@]}"
+      aws/cl_csail2019/design/csail2019_ocl_regs.sv
+      aws/cl_csail2019/design/csail2019_ocl_top.sv
+      aws/cl_csail2019/design/cl_csail2019.sv
+    )
+    verilator --lint-only -Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM \
+      -GMOD_BITS=128 -GFOLD_FACTOR=4 -GTABLE_CHUNK_W=8 -GREAD_PHASES=1 \
+      --top-module csail2019_solver_core \
+      "${CORE_RTL[@]}"
+    for rom_mode in 0 1; do
+      verilator --lint-only -Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL \
+        -DCSAIL_MOD_BITS=128 -DCSAIL_FOLD_FACTOR=4 -DCSAIL_TABLE_CHUNK_W=8 \
+        -DCSAIL_READ_PHASES=1 -DCSAIL_TABLE_ROM_MODE="${rom_mode}" \
+        +incdir+aws/cl_csail2019/design +incdir+aws/cl_csail2019/verif/stubs \
+        --top-module cl_csail2019 \
+        "${CL_RTL[@]}"
+    done
+    verilator --lint-only -Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL \
+      -DCSAIL_MOD_BITS=3072 -DCSAIL_FOLD_FACTOR=6 -DCSAIL_TABLE_CHUNK_W=9 \
+      -DCSAIL_READ_PHASES=2 -DCSAIL_TABLE_ROM_MODE=0 \
+      +incdir+aws/cl_csail2019/design +incdir+aws/cl_csail2019/verif/stubs \
+      --top-module cl_csail2019 \
+      "${CL_RTL[@]}"
+
 # Run golden reference model unit tests
 test-model:
     python3 -m unittest discover -s model -v
