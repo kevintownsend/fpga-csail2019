@@ -52,7 +52,7 @@ module tb_csail2019_ocl_top;
   localparam int REDUCE_LIMBS    = WINDOW_LIMBS + 3;
   localparam int NUM_CHUNKS      = num_chunks_for_limb(LIMB_BITS, TABLE_CHUNK_W);
   localparam int WORDS_PER_ENTRY = (MOD_BITS + 31) / 32;
-  localparam int CYC_PER_ITER    = (FOLD_FACTOR * (READ_PHASES + 4)) + 3;
+  localparam int CYC_PER_ITER    = (FOLD_FACTOR * (READ_PHASES + 4)) + 4;
 
   localparam logic [31:0] ADDR_CTRL           = 32'h0000_0000;
   localparam logic [31:0] ADDR_STATUS         = 32'h0000_0004;

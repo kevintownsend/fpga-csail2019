@@ -70,7 +70,7 @@ module csail2019_ocl_regs #(
 
   import csail2019_pkg::*;
 
-  localparam int CYC_PER_ITER = (FOLD_FACTOR * (READ_PHASES + 4)) + 3;
+  localparam int CYC_PER_ITER = (FOLD_FACTOR * (READ_PHASES + 4)) + 4;
 
   localparam logic [9:0] REG_CTRL           = 10'h000; // 0x0000
   localparam logic [9:0] REG_STATUS         = 10'h001; // 0x0004

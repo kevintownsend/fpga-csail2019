@@ -1,7 +1,8 @@
 `timescale 1ns/1ps
-// 3-stage pipelined symmetric column-paired squarer slice.
-// Stage 1 (en_s1): static M-to-1 operand muxes (per-SLR replicated state) -> registered DSP48E2 multipliers.
-// Stage 2 (en_s2): first stage of pipelined column compressor sums (partial groups).
+// 4-stage pipelined symmetric column-paired squarer slice.
+// Stage 0 (en_s1_pre): local per-tile slice_m_tile_q -> static M-to-1 operand muxes -> DSP AREG/BREG.
+// Stage 1 (en_s1_tile_q): DSP48E2 multiply -> PREG.
+// Stage 2 (en_s2_tile_q): first stage of pipelined column compressor sums (partial groups).
 // Stage 3 (en_s3): final column sums -> local 3-digit sums -> registered H_m / L_m.
 module squarer_slice #(
     parameter int BASE_LIMBS     = 192,
@@ -18,10 +19,10 @@ module squarer_slice #(
 ) (
     input  logic                                    clk,
     input  logic                                    rst_n,
-    input  logic                                    en_s1,
-    input  logic                                    en_s2,
+    input  logic                                    slice_m_load,
+    input  logic [SLICE_W-1:0]                      slice_m_next,
+    input  logic                                    en_s1_pre,
     input  logic                                    en_s3,
-    input  logic [SLICE_W-1:0]                      slice_m,
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic [NUM_LIMBS-1:0][LIMB_BITS-1:0]     limbs_in_slr0,
     input  logic [NUM_LIMBS-1:0][LIMB_BITS-1:0]     limbs_in_slr1,
@@ -45,8 +46,27 @@ module squarer_slice #(
   logic [COL_SUM_W-1:0]                   p_top_col;
 
   logic [FOLD_FACTOR-1:0][D0_W-1:0]       cand_d0;
+  logic [D0_W-1:0]                        d0_s0_q;
   logic [D0_W-1:0]                        d0_s1_q;
   logic [D0_W-1:0]                        d0_s2_q;
+
+  (* equivalent_register_removal = "no" *) logic [SLICE_W-1:0] slice_m_top_q;
+  (* equivalent_register_removal = "no" *) logic               en_s1_top_q;
+  (* equivalent_register_removal = "no" *) logic               en_s2_top_q;
+
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      slice_m_top_q <= '0;
+      en_s1_top_q   <= 1'b0;
+      en_s2_top_q   <= 1'b0;
+    end else begin
+      if (slice_m_load) begin
+        slice_m_top_q <= slice_m_next;
+      end
+      en_s1_top_q <= en_s1_pre;
+      en_s2_top_q <= en_s1_top_q;
+    end
+  end
 
   genvar g_m_d0;
   generate
@@ -57,13 +77,19 @@ module squarer_slice #(
   endgenerate
 
   always_ff @(posedge clk) begin
-    if (en_s1) begin
-      d0_s1_q <= cand_d0[slice_m];
+    if (en_s1_pre) begin
+      d0_s0_q <= cand_d0[slice_m_top_q];
     end
   end
 
   always_ff @(posedge clk) begin
-    if (en_s2) begin
+    if (en_s1_top_q) begin
+      d0_s1_q <= d0_s0_q;
+    end
+  end
+
+  always_ff @(posedge clk) begin
+    if (en_s2_top_q) begin
       d0_s2_q <= d0_s1_q;
     end
   end
@@ -76,6 +102,12 @@ module squarer_slice #(
     for (g_u = 0; g_u < WINDOW_LIMBS; g_u = g_u + 1) begin : gen_tile
       localparam int T_DSPS = tile_dsp_count(BASE_LIMBS, WINDOW_LIMBS, g_u);
 
+      (* equivalent_register_removal = "no" *) logic [SLICE_W-1:0] slice_m_tile_q;
+      (* equivalent_register_removal = "no" *) logic               en_s1_tile_q;
+      (* equivalent_register_removal = "no" *) logic               en_s2_tile_q;
+
+      logic [T_DSPS-1:0]             is_lo_s0_q;
+      logic [T_DSPS-1:0]             is_hi_s0_q;
       logic [T_DSPS-1:0]             is_lo_s1_q;
       logic [T_DSPS-1:0]             is_hi_s1_q;
       logic [T_DSPS-1:0]             is_lo_comb;
@@ -84,9 +116,30 @@ module squarer_slice #(
       logic [T_DSPS-1:0][PROD_W-1:0] hi_prods;
 
       always_ff @(posedge clk) begin
-        if (en_s1) begin
-          is_lo_s1_q <= is_lo_comb;
-          is_hi_s1_q <= is_hi_comb;
+        if (!rst_n) begin
+          slice_m_tile_q <= '0;
+          en_s1_tile_q   <= 1'b0;
+          en_s2_tile_q   <= 1'b0;
+        end else begin
+          if (slice_m_load) begin
+            slice_m_tile_q <= slice_m_next;
+          end
+          en_s1_tile_q <= en_s1_pre;
+          en_s2_tile_q <= en_s1_tile_q;
+        end
+      end
+
+      always_ff @(posedge clk) begin
+        if (en_s1_pre) begin
+          is_lo_s0_q <= is_lo_comb;
+          is_hi_s0_q <= is_hi_comb;
+        end
+      end
+
+      always_ff @(posedge clk) begin
+        if (en_s1_tile_q) begin
+          is_lo_s1_q <= is_lo_s0_q;
+          is_hi_s1_q <= is_hi_s0_q;
         end
       end
 
@@ -123,11 +176,11 @@ module squarer_slice #(
           assign cand_hi[g_m]  = P_IS_HI;
         end
 
-        assign mul_a           = cand_a[slice_m];
-        assign mul_b           = cand_b[slice_m];
-        assign mul_dbl         = cand_dbl[slice_m];
-        assign is_lo_comb[g_p] = cand_lo[slice_m];
-        assign is_hi_comb[g_p] = cand_hi[slice_m];
+        assign mul_a           = cand_a[slice_m_tile_q];
+        assign mul_b           = cand_b[slice_m_tile_q];
+        assign mul_dbl         = cand_dbl[slice_m_tile_q];
+        assign is_lo_comb[g_p] = cand_lo[slice_m_tile_q];
+        assign is_hi_comb[g_p] = cand_hi[slice_m_tile_q];
 
         limb_mul_dsp48 #(
             .LIMB_BITS  (LIMB_BITS),
@@ -136,7 +189,7 @@ module squarer_slice #(
         ) u_mul (
             .clk   (clk),
             .rst_n (rst_n),
-            .en    (en_s1),
+            .en    (en_s1_tile_q),
             .a     (mul_a),
             .b     (mul_b),
             .dbl   (mul_dbl),
@@ -156,7 +209,7 @@ module squarer_slice #(
       ) u_lo_sum (
           .clk     (clk),
           .rst_n   (rst_n),
-          .en      (en_s2),
+          .en      (en_s2_tile_q),
           .in_vals (lo_prods),
           .sum_out (p_lo_col[g_u])
       );
@@ -170,19 +223,19 @@ module squarer_slice #(
       ) u_hi_sum (
           .clk     (clk),
           .rst_n   (rst_n),
-          .en      (en_s2),
+          .en      (en_s2_tile_q),
           .in_vals (hi_prods),
           .sum_out (p_hi_col[g_u])
       );
     end
   endgenerate
 
-  // Top-most column k = 2 * BASE_LIMBS (x_{NUM_LIMBS-1}^2), active on slice_m == 0.
+  // Top-most column k = 2 * BASE_LIMBS (x_{NUM_LIMBS-1}^2), active on slice_m_top_q == 0.
   logic [LIMB_BITS-1:0] top_operand;
   logic [PROD_W-1:0]    top_prod;
   logic [PROD_W-1:0]    top_prod_s2_q;
 
-  assign top_operand = (slice_m == '0) ? limbs_in_slr2[NUM_LIMBS - 1] : '0;
+  assign top_operand = (slice_m_top_q == '0) ? limbs_in_slr2[NUM_LIMBS - 1] : '0;
 
   limb_mul_dsp48 #(
       .LIMB_BITS  (LIMB_BITS),
@@ -191,7 +244,7 @@ module squarer_slice #(
   ) u_top_mul (
       .clk   (clk),
       .rst_n (rst_n),
-      .en    (en_s1),
+      .en    (en_s1_top_q),
       .a     (top_operand),
       .b     (top_operand),
       .dbl   (1'b0),
@@ -199,7 +252,7 @@ module squarer_slice #(
   );
 
   always_ff @(posedge clk) begin
-    if (en_s2) begin
+    if (en_s2_top_q) begin
       top_prod_s2_q <= top_prod;
     end
   end

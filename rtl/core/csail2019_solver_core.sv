@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 // Top-level portable CSAIL 2019 multi-cycle modular squaring solver core.
-// Executes one modular squaring every FOLD_FACTOR * (READ_PHASES + 4) + 3 clock cycles.
+// Executes one modular squaring every FOLD_FACTOR * (READ_PHASES + 4) + 4 clock cycles.
 module csail2019_solver_core #(
     parameter int    MOD_BITS        = csail2019_pkg::DEFAULT_MOD_BITS,
     parameter int    LIMB_W          = csail2019_pkg::DEFAULT_LIMB_W,
@@ -52,11 +52,12 @@ module csail2019_solver_core #(
 
   import csail2019_pkg::*;
 
-  typedef enum logic [1:0] {
-    PH_S0_1   = 2'd0,
-    PH_S0_2   = 2'd1,
-    PH_S0_3   = 2'd2,
-    PH_HORNER = 2'd3
+  typedef enum logic [2:0] {
+    PH_S0_0   = 3'd0,
+    PH_S0_1   = 3'd1,
+    PH_S0_2   = 3'd2,
+    PH_S0_3   = 3'd3,
+    PH_HORNER = 3'd4
   } iter_phase_e;
 
   localparam int S_LIMB_W = LIMB_W + 2;
@@ -84,10 +85,10 @@ module csail2019_solver_core #(
   logic [BASE_LIMBS-1:0][S_LIMB_W-1:0]    x_lo_next;
   logic [1:0][S_LIMB_W-1:0]               lo_spill_q;
 
-  logic                                   sq_en_s1;
-  logic                                   sq_en_s2;
+  logic                                   sq_slice_m_load;
+  logic [SLICE_W-1:0]                     sq_slice_m_next;
+  logic                                   sq_en_s1_pre;
   logic                                   sq_en_s3;
-  logic [SLICE_W-1:0]                     sq_slice_m;
   logic [D0_W-1:0]                        sq_d0_q;
   logic [REDUCE_LIMBS-1:0][S_LIMB_W-1:0]  sq_hi_q;
   logic [WINDOW_LIMBS+1:0][S_LIMB_W-1:0]  sq_lo_q;
@@ -130,10 +131,10 @@ module csail2019_solver_core #(
   ) u_squarer (
       .clk           (clk),
       .rst_n         (rst_n),
-      .en_s1         (sq_en_s1),
-      .en_s2         (sq_en_s2),
+      .slice_m_load  (sq_slice_m_load),
+      .slice_m_next  (sq_slice_m_next),
+      .en_s1_pre     (sq_en_s1_pre),
       .en_s3         (sq_en_s3),
-      .slice_m       (sq_slice_m),
       .limbs_in_slr0 (state_slr0_q),
       .limbs_in_slr1 (state_slr1_q),
       .limbs_in_slr2 (state_slr2_q),
@@ -188,7 +189,7 @@ module csail2019_solver_core #(
       .next_acc_comb   (red_next_acc)
   );
 
-  // Schedule decoder for the (FOLD_FACTOR * (READ_PHASES + 4) + 3)-cycle loop.
+  // Schedule decoder for the (FOLD_FACTOR * (READ_PHASES + 4) + 4)-cycle loop.
   // Intentionally decoupled from external `start` and `soft_reset` to prevent
   // host-control nets from feeding combinational datapath cones across SLRs.
   always_comb begin
@@ -197,10 +198,10 @@ module csail2019_solver_core #(
 
     s1_sub           = '0;
     acc_sub          = '0;
-    sq_en_s1         = 1'b0;
-    sq_en_s2         = 1'b0;
+    sq_slice_m_load  = 1'b0;
+    sq_slice_m_next  = '0;
+    sq_en_s1_pre     = 1'b0;
     sq_en_s3         = 1'b0;
-    sq_slice_m       = '0;
     red_rd_en        = 1'b0;
     red_oreg_en      = 1'b0;
     red_rd_phase     = '0;
@@ -215,17 +216,20 @@ module csail2019_solver_core #(
     iter_complete    = 1'b0;
 
     if (fsm_state_q != STATE_RUN) begin
-      red_acc_clr = 1'b1;
+      red_acc_clr     = 1'b1;
+      sq_slice_m_load = 1'b1;
+      sq_slice_m_next = '0;
     end else begin
       case (iter_phase_q)
+        PH_S0_0: begin
+          sq_en_s1_pre = 1'b1;
+          red_acc_clr  = 1'b1;
+        end
+
         PH_S0_1: begin
-          sq_en_s1    = 1'b1;
-          sq_slice_m  = '0;
-          red_acc_clr = 1'b1;
         end
 
         PH_S0_2: begin
-          sq_en_s2 = 1'b1;
         end
 
         PH_S0_3: begin
@@ -234,6 +238,11 @@ module csail2019_solver_core #(
 
         PH_HORNER: begin
           red_is_last = (m_q == SLICE_W'(FOLD_FACTOR - 1));
+
+          if (sub_q == '0) begin
+            sq_slice_m_load = 1'b1;
+            sq_slice_m_next = red_is_last ? '0 : (m_q + SLICE_W'(1));
+          end
 
           if (sub_q < SUB_W'(READ_PHASES)) begin
             red_rd_en    = 1'b1;
@@ -268,14 +277,10 @@ module csail2019_solver_core #(
             end
           end
 
-          // Overlapped next squarer slice m_q + 1.
+          // Overlapped next squarer slice m_q + 1 (per-tile pipeline shifts en_s1_pre by 1/2 cycles).
           if (!red_is_last) begin
-            if (sub_q == SUB_W'(READ_PHASES + 1)) begin
-              sq_en_s1   = 1'b1;
-              sq_slice_m = m_q + SLICE_W'(1);
-            end
-            if (sub_q == SUB_W'(READ_PHASES + 2)) begin
-              sq_en_s2 = 1'b1;
+            if (sub_q == SUB_W'(READ_PHASES)) begin
+              sq_en_s1_pre = 1'b1;
             end
             if (sub_q == SUB_W'(READ_PHASES + 3)) begin
               sq_en_s3 = 1'b1;
@@ -305,7 +310,7 @@ module csail2019_solver_core #(
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       fsm_state_q  <= STATE_IDLE;
-      iter_phase_q <= PH_S0_1;
+      iter_phase_q <= PH_S0_0;
       m_q          <= '0;
       sub_q        <= '0;
       curr_iter_q  <= 64'd0;
@@ -318,7 +323,7 @@ module csail2019_solver_core #(
       lo_spill_q   <= '0;
     end else if (soft_reset) begin
       fsm_state_q  <= STATE_IDLE;
-      iter_phase_q <= PH_S0_1;
+      iter_phase_q <= PH_S0_0;
       m_q          <= '0;
       sub_q        <= '0;
       curr_iter_q  <= 64'd0;
@@ -341,7 +346,7 @@ module csail2019_solver_core #(
             chkpt_rem_q  <= chkpt_interval;
             x_lo_q       <= '0;
             lo_spill_q   <= '0;
-            iter_phase_q <= PH_S0_1;
+            iter_phase_q <= PH_S0_0;
             m_q          <= '0;
             sub_q        <= '0;
             if (target_iter == 64'd0) begin
@@ -362,6 +367,10 @@ module csail2019_solver_core #(
           end
 
           case (iter_phase_q)
+            PH_S0_0: begin
+              iter_phase_q <= PH_S0_1;
+            end
+
             PH_S0_1: begin
               iter_phase_q <= PH_S0_2;
             end
@@ -385,7 +394,7 @@ module csail2019_solver_core #(
                 lo_spill_q   <= '0;
                 curr_iter_q  <= curr_iter_q + 64'd1;
                 iter_done_q  <= 1'b1;
-                iter_phase_q <= PH_S0_1;
+                iter_phase_q <= PH_S0_0;
                 m_q          <= '0;
                 sub_q        <= '0;
 
@@ -406,14 +415,14 @@ module csail2019_solver_core #(
             end
 
             default: begin
-              iter_phase_q <= PH_S0_1;
+              iter_phase_q <= PH_S0_0;
             end
           endcase
         end
 
         STATE_PAUSED: begin
           if (resume) begin
-            iter_phase_q <= PH_S0_1;
+            iter_phase_q <= PH_S0_0;
             m_q          <= '0;
             sub_q        <= '0;
             x_lo_q       <= '0;
@@ -429,7 +438,7 @@ module csail2019_solver_core #(
             chkpt_rem_q  <= chkpt_interval;
             x_lo_q       <= '0;
             lo_spill_q   <= '0;
-            iter_phase_q <= PH_S0_1;
+            iter_phase_q <= PH_S0_0;
             m_q          <= '0;
             sub_q        <= '0;
             if (target_iter == 64'd0) begin

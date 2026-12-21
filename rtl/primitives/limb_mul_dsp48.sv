@@ -17,30 +17,44 @@ module limb_mul_dsp48 #(
 
   // Use 18-bit unsigned left factor (<= 26-bit unsigned range of DSP48E2 A port)
   // and 17-bit unsigned right factor (fits 18-bit signed DSP48E2 B port with MSB=0).
-  (* use_dsp = "yes" *) logic [PROD_W-1:0] mul_comb;
-
   logic [LIMB_BITS:0] a_scaled;
-
-  always_comb begin
-    a_scaled = dbl ? {a, 1'b0} : {1'b0, a};
-    mul_comb = PROD_W'(a_scaled) * PROD_W'(b);
-  end
+  assign a_scaled = dbl ? {a, 1'b0} : {1'b0, a};
 
   generate
     if (REGISTERED) begin : gen_reg
       logic _unused_rst;
       assign _unused_rst = &{1'b0, rst_n};
 
+      logic [LIMB_BITS:0]   a_reg;
+      logic [LIMB_BITS-1:0] b_reg;
+      (* use_dsp = "yes" *) logic [PROD_W-1:0] mul_reg_comb;
+
+      always_ff @(posedge clk) begin
+        a_reg <= a_scaled;
+        b_reg <= b;
+      end
+
+      always_comb begin
+        mul_reg_comb = PROD_W'(a_reg) * PROD_W'(b_reg);
+      end
+
       always_ff @(posedge clk) begin
         if (en) begin
-          prod <= mul_comb;
+          prod <= mul_reg_comb;
         end
       end
     end else begin : gen_comb
       // Keep clk/rst_n/en referenced cleanly when REGISTERED == 0.
       logic _unused_ok;
       assign _unused_ok = &{1'b0, clk, rst_n, en};
-      assign prod       = mul_comb;
+
+      (* use_dsp = "yes" *) logic [PROD_W-1:0] mul_comb;
+
+      always_comb begin
+        mul_comb = PROD_W'(a_scaled) * PROD_W'(b);
+      end
+
+      assign prod = mul_comb;
     end
   endgenerate
 
