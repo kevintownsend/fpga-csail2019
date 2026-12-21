@@ -1,9 +1,9 @@
 `timescale 1ns/1ps
 // 4-stage pipelined symmetric column-paired squarer slice.
-// Stage 0 (en_s1_pre): local per-tile slice_m_tile_q -> static M-to-1 operand muxes -> DSP AREG/BREG.
-// Stage 1 (en_s1_tile_q): DSP48E2 multiply -> PREG.
-// Stage 2 (en_s2_tile_q): first stage of pipelined column compressor sums (partial groups).
-// Stage 3 (en_s3): final column sums -> local 3-digit sums -> registered H_m / L_m.
+// Stage 0 (always-enabled AREG/BREG + is_lo/hi_s0_q): per-SLR slice_m_slr*_q -> static M-to-1 muxes.
+// Stage 1 (en_s1_slr*_q): DSP48E2 multiply -> PREG (plus is_lo/hi_s1_q).
+// Stage 2 (en_s2_slr*_q): first stage of pipelined column compressor sums (partial groups).
+// Stage 3 (en_s3_slr*_q): final column sums -> local 3-digit sums -> registered H_m / L_m / d0.
 module squarer_slice #(
     parameter int BASE_LIMBS     = 192,
     parameter int LIMB_W         = 16,
@@ -22,13 +22,14 @@ module squarer_slice #(
     input  logic                                    slice_m_load,
     input  logic [SLICE_W-1:0]                      slice_m_next,
     input  logic                                    en_s1_pre,
-    input  logic                                    en_s3,
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic [NUM_LIMBS-1:0][LIMB_BITS-1:0]     limbs_in_slr0,
     input  logic [NUM_LIMBS-1:0][LIMB_BITS-1:0]     limbs_in_slr1,
     input  logic [NUM_LIMBS-1:0][LIMB_BITS-1:0]     limbs_in_slr2,
     /* verilator lint_on UNUSEDSIGNAL */
-    output logic [D0_W-1:0]                         d0_q,
+    output logic [D0_W-1:0]                         d0_slr0_q,
+    output logic [D0_W-1:0]                         d0_slr1_q,
+    output logic [D0_W-1:0]                         d0_slr2_q,
     output logic [REDUCE_LIMBS-1:0][S_LIMB_W-1:0]   hi_limbs_q,
     output logic [WINDOW_LIMBS+1:0][S_LIMB_W-1:0]   lo_limbs_q
 );
@@ -50,21 +51,56 @@ module squarer_slice #(
   logic [D0_W-1:0]                        d0_s1_q;
   logic [D0_W-1:0]                        d0_s2_q;
 
-  (* equivalent_register_removal = "no" *) logic [SLICE_W-1:0] slice_m_top_q;
-  (* equivalent_register_removal = "no" *) logic               en_s1_top_q;
-  (* equivalent_register_removal = "no" *) logic               en_s2_top_q;
+  // Three per-SLR control pipelines (no `keep` so Vivado replicates freely within each SLR).
+  (* equivalent_register_removal = "no" *) logic [SLICE_W-1:0] slice_m_slr0_q;
+  (* equivalent_register_removal = "no" *) logic [SLICE_W-1:0] slice_m_slr1_q;
+  (* equivalent_register_removal = "no" *) logic [SLICE_W-1:0] slice_m_slr2_q;
+  (* equivalent_register_removal = "no" *) logic               en_s1_slr0_q;
+  (* equivalent_register_removal = "no" *) logic               en_s1_slr1_q;
+  (* equivalent_register_removal = "no" *) logic               en_s1_slr2_q;
+  (* equivalent_register_removal = "no" *) logic               en_s2_slr0_q;
+  (* equivalent_register_removal = "no" *) logic               en_s2_slr1_q;
+  (* equivalent_register_removal = "no" *) logic               en_s2_slr2_q;
+  (* equivalent_register_removal = "no" *) logic               en_s3_slr0_q;
+  (* equivalent_register_removal = "no" *) logic               en_s3_slr1_q;
+  (* equivalent_register_removal = "no" *) logic               en_s3_slr2_q;
+  (* equivalent_register_removal = "no" *) logic [D0_W-1:0]    d0_slr0_r;
+  (* equivalent_register_removal = "no" *) logic [D0_W-1:0]    d0_slr1_r;
+  (* equivalent_register_removal = "no" *) logic [D0_W-1:0]    d0_slr2_r;
+
+  assign d0_slr0_q = d0_slr0_r;
+  assign d0_slr1_q = d0_slr1_r;
+  assign d0_slr2_q = d0_slr2_r;
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      slice_m_top_q <= '0;
-      en_s1_top_q   <= 1'b0;
-      en_s2_top_q   <= 1'b0;
+      slice_m_slr0_q <= '0;
+      slice_m_slr1_q <= '0;
+      slice_m_slr2_q <= '0;
+      en_s1_slr0_q   <= 1'b0;
+      en_s1_slr1_q   <= 1'b0;
+      en_s1_slr2_q   <= 1'b0;
+      en_s2_slr0_q   <= 1'b0;
+      en_s2_slr1_q   <= 1'b0;
+      en_s2_slr2_q   <= 1'b0;
+      en_s3_slr0_q   <= 1'b0;
+      en_s3_slr1_q   <= 1'b0;
+      en_s3_slr2_q   <= 1'b0;
     end else begin
       if (slice_m_load) begin
-        slice_m_top_q <= slice_m_next;
+        slice_m_slr0_q <= slice_m_next;
+        slice_m_slr1_q <= slice_m_next;
+        slice_m_slr2_q <= slice_m_next;
       end
-      en_s1_top_q <= en_s1_pre;
-      en_s2_top_q <= en_s1_top_q;
+      en_s1_slr0_q <= en_s1_pre;
+      en_s1_slr1_q <= en_s1_pre;
+      en_s1_slr2_q <= en_s1_pre;
+      en_s2_slr0_q <= en_s1_slr0_q;
+      en_s2_slr1_q <= en_s1_slr1_q;
+      en_s2_slr2_q <= en_s1_slr2_q;
+      en_s3_slr0_q <= en_s2_slr0_q;
+      en_s3_slr1_q <= en_s2_slr1_q;
+      en_s3_slr2_q <= en_s2_slr2_q;
     end
   end
 
@@ -76,20 +112,19 @@ module squarer_slice #(
     end
   endgenerate
 
+  // Unconditional Stage 0 capture so en_s1_pre drives only en_s1_slr{0,1,2}_q (fo = 3).
   always_ff @(posedge clk) begin
-    if (en_s1_pre) begin
-      d0_s0_q <= cand_d0[slice_m_top_q];
-    end
+    d0_s0_q <= cand_d0[slice_m_slr2_q];
   end
 
   always_ff @(posedge clk) begin
-    if (en_s1_top_q) begin
+    if (en_s1_slr2_q) begin
       d0_s1_q <= d0_s0_q;
     end
   end
 
   always_ff @(posedge clk) begin
-    if (en_s2_top_q) begin
+    if (en_s2_slr2_q) begin
       d0_s2_q <= d0_s1_q;
     end
   end
@@ -102,10 +137,9 @@ module squarer_slice #(
     for (g_u = 0; g_u < WINDOW_LIMBS; g_u = g_u + 1) begin : gen_tile
       localparam int T_DSPS = tile_dsp_count(BASE_LIMBS, WINDOW_LIMBS, g_u);
 
-      (* equivalent_register_removal = "no" *) logic [SLICE_W-1:0] slice_m_tile_q;
-      (* equivalent_register_removal = "no" *) logic               en_s1_tile_q;
-      (* equivalent_register_removal = "no" *) logic               en_s2_tile_q;
-
+      logic [SLICE_W-1:0]            tile_slice_m;
+      logic                          tile_en_s1;
+      logic                          tile_en_s2;
       logic [T_DSPS-1:0]             is_lo_s0_q;
       logic [T_DSPS-1:0]             is_hi_s0_q;
       logic [T_DSPS-1:0]             is_lo_s1_q;
@@ -115,29 +149,28 @@ module squarer_slice #(
       logic [T_DSPS-1:0][PROD_W-1:0] lo_prods;
       logic [T_DSPS-1:0][PROD_W-1:0] hi_prods;
 
+      if (g_u < TILE_SLR0_END) begin : gen_ctrl_slr0
+        assign tile_slice_m = slice_m_slr0_q;
+        assign tile_en_s1   = en_s1_slr0_q;
+        assign tile_en_s2   = en_s2_slr0_q;
+      end else if (g_u < TILE_SLR1_END) begin : gen_ctrl_slr1
+        assign tile_slice_m = slice_m_slr1_q;
+        assign tile_en_s1   = en_s1_slr1_q;
+        assign tile_en_s2   = en_s2_slr1_q;
+      end else begin : gen_ctrl_slr2
+        assign tile_slice_m = slice_m_slr2_q;
+        assign tile_en_s1   = en_s1_slr2_q;
+        assign tile_en_s2   = en_s2_slr2_q;
+      end
+
+      // Unconditional Stage 0 capture (matches DSP AREG/BREG); downstream s1 is gated by tile_en_s1.
       always_ff @(posedge clk) begin
-        if (!rst_n) begin
-          slice_m_tile_q <= '0;
-          en_s1_tile_q   <= 1'b0;
-          en_s2_tile_q   <= 1'b0;
-        end else begin
-          if (slice_m_load) begin
-            slice_m_tile_q <= slice_m_next;
-          end
-          en_s1_tile_q <= en_s1_pre;
-          en_s2_tile_q <= en_s1_tile_q;
-        end
+        is_lo_s0_q <= is_lo_comb;
+        is_hi_s0_q <= is_hi_comb;
       end
 
       always_ff @(posedge clk) begin
-        if (en_s1_pre) begin
-          is_lo_s0_q <= is_lo_comb;
-          is_hi_s0_q <= is_hi_comb;
-        end
-      end
-
-      always_ff @(posedge clk) begin
-        if (en_s1_tile_q) begin
+        if (tile_en_s1) begin
           is_lo_s1_q <= is_lo_s0_q;
           is_hi_s1_q <= is_hi_s0_q;
         end
@@ -176,11 +209,11 @@ module squarer_slice #(
           assign cand_hi[g_m]  = P_IS_HI;
         end
 
-        assign mul_a           = cand_a[slice_m_tile_q];
-        assign mul_b           = cand_b[slice_m_tile_q];
-        assign mul_dbl         = cand_dbl[slice_m_tile_q];
-        assign is_lo_comb[g_p] = cand_lo[slice_m_tile_q];
-        assign is_hi_comb[g_p] = cand_hi[slice_m_tile_q];
+        assign mul_a           = cand_a[tile_slice_m];
+        assign mul_b           = cand_b[tile_slice_m];
+        assign mul_dbl         = cand_dbl[tile_slice_m];
+        assign is_lo_comb[g_p] = cand_lo[tile_slice_m];
+        assign is_hi_comb[g_p] = cand_hi[tile_slice_m];
 
         limb_mul_dsp48 #(
             .LIMB_BITS  (LIMB_BITS),
@@ -189,7 +222,7 @@ module squarer_slice #(
         ) u_mul (
             .clk   (clk),
             .rst_n (rst_n),
-            .en    (en_s1_tile_q),
+            .en    (tile_en_s1),
             .a     (mul_a),
             .b     (mul_b),
             .dbl   (mul_dbl),
@@ -209,7 +242,7 @@ module squarer_slice #(
       ) u_lo_sum (
           .clk     (clk),
           .rst_n   (rst_n),
-          .en      (en_s2_tile_q),
+          .en      (tile_en_s2),
           .in_vals (lo_prods),
           .sum_out (p_lo_col[g_u])
       );
@@ -223,19 +256,19 @@ module squarer_slice #(
       ) u_hi_sum (
           .clk     (clk),
           .rst_n   (rst_n),
-          .en      (en_s2_tile_q),
+          .en      (tile_en_s2),
           .in_vals (hi_prods),
           .sum_out (p_hi_col[g_u])
       );
     end
   endgenerate
 
-  // Top-most column k = 2 * BASE_LIMBS (x_{NUM_LIMBS-1}^2), active on slice_m_top_q == 0.
+  // Top-most column k = 2 * BASE_LIMBS (x_{NUM_LIMBS-1}^2), active on slice_m_slr2_q == 0.
   logic [LIMB_BITS-1:0] top_operand;
   logic [PROD_W-1:0]    top_prod;
   logic [PROD_W-1:0]    top_prod_s2_q;
 
-  assign top_operand = (slice_m_top_q == '0) ? limbs_in_slr2[NUM_LIMBS - 1] : '0;
+  assign top_operand = (slice_m_slr2_q == '0) ? limbs_in_slr2[NUM_LIMBS - 1] : '0;
 
   limb_mul_dsp48 #(
       .LIMB_BITS  (LIMB_BITS),
@@ -244,7 +277,7 @@ module squarer_slice #(
   ) u_top_mul (
       .clk   (clk),
       .rst_n (rst_n),
-      .en    (en_s1_top_q),
+      .en    (en_s1_slr2_q),
       .a     (top_operand),
       .b     (top_operand),
       .dbl   (1'b0),
@@ -252,7 +285,7 @@ module squarer_slice #(
   );
 
   always_ff @(posedge clk) begin
-    if (en_s2_top_q) begin
+    if (en_s2_slr2_q) begin
       top_prod_s2_q <= top_prod;
     end
   end
@@ -307,13 +340,53 @@ module squarer_slice #(
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      d0_q       <= '0;
+      d0_slr0_r  <= '0;
+      d0_slr1_r  <= '0;
+      d0_slr2_r  <= '0;
       hi_limbs_q <= '0;
       lo_limbs_q <= '0;
-    end else if (en_s3) begin
-      d0_q       <= d0_s2_q;
-      hi_limbs_q <= hi_next;
-      lo_limbs_q <= lo_next;
+    end else begin
+      if (en_s3_slr0_q) begin
+        d0_slr0_r <= d0_s2_q;
+      end
+      if (en_s3_slr1_q) begin
+        d0_slr1_r <= d0_s2_q;
+      end
+      if (en_s3_slr2_q) begin
+        d0_slr2_r <= d0_s2_q;
+      end
+
+      for (int u = 0; u < (WINDOW_LIMBS + 2); u = u + 1) begin
+        if (u < TILE_SLR0_END) begin
+          if (en_s3_slr0_q) begin
+            lo_limbs_q[u] <= lo_next[u];
+          end
+        end else if (u < TILE_SLR1_END) begin
+          if (en_s3_slr1_q) begin
+            lo_limbs_q[u] <= lo_next[u];
+          end
+        end else begin
+          if (en_s3_slr2_q) begin
+            lo_limbs_q[u] <= lo_next[u];
+          end
+        end
+      end
+
+      for (int u = 0; u < REDUCE_LIMBS; u = u + 1) begin
+        if (u < TILE_SLR0_END) begin
+          if (en_s3_slr0_q) begin
+            hi_limbs_q[u] <= hi_next[u];
+          end
+        end else if (u < TILE_SLR1_END) begin
+          if (en_s3_slr1_q) begin
+            hi_limbs_q[u] <= hi_next[u];
+          end
+        end else begin
+          if (en_s3_slr2_q) begin
+            hi_limbs_q[u] <= hi_next[u];
+          end
+        end
+      end
     end
   end
 

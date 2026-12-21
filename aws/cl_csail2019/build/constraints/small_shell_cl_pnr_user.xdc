@@ -84,17 +84,17 @@ add_cells_to_pblock [get_pblocks pblock_CL_SLR0] [get_cells -hier -regexp {.*gen
 add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -regexp {.*gen_col\[(6[89]|[7-9][0-9]|1[01][0-9]|12[0-9])\]\.u_col_sum$}]
 add_cells_to_pblock [get_pblocks pblock_CL_SLR2] [get_cells -hier -regexp {.*gen_col\[(1[3-8][0-9]|19[01])\]\.u_col_sum$}]
 
-# Matching per-column registers + per-SLR replicated state_slr*_q banks
-add_cells_to_pblock [get_pblocks pblock_CL_SLR0] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ "FD.*"} {.*((partial_col_q|acc_q|x_lo_q)_reg(_n_0_)?\[([0-9]|[1-5][0-9]|6[0-7])\]|state_slr0_q_reg).*}]
-add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ "FD.*"} {.*((partial_col_q|acc_q|x_lo_q)_reg(_n_0_)?\[(6[89]|[7-9][0-9]|1[01][0-9]|12[0-9])\]|state_slr1_q_reg).*}]
-add_cells_to_pblock [get_pblocks pblock_CL_SLR2] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ "FD.*"} {.*((partial_col_q|acc_q|x_lo_q)_reg(_n_0_)?\[(1[3-8][0-9]|19[01])\]|state_slr2_q_reg).*}]
+# Matching per-column registers + per-SLR replicated state_slr*_q banks & control pipelines
+add_cells_to_pblock [get_pblocks pblock_CL_SLR0] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ "FD.*"} {.*((partial_col_q|acc_q|x_lo_q|a_lo_q)_reg(_n_0_)?\[([0-9]|[1-5][0-9]|6[0-7])\]|(hi_limbs_q|lo_limbs_q)_reg(_n_0_)?\[([0-9]|10)\]|_slr0_[qr]_reg).*}]
+add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ "FD.*"} {.*((partial_col_q|acc_q|x_lo_q|a_lo_q)_reg(_n_0_)?\[(6[89]|[7-9][0-9]|1[01][0-9]|12[0-9])\]|(hi_limbs_q|lo_limbs_q)_reg(_n_0_)?\[(1[1-9]|20)\]|_slr1_[qr]_reg).*}]
+add_cells_to_pblock [get_pblocks pblock_CL_SLR2] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ "FD.*"} {.*((partial_col_q|acc_q|x_lo_q|a_lo_q)_reg(_n_0_)?\[(1[3-8][0-9]|19[0-2])\]|(hi_limbs_q|lo_limbs_q)_reg(_n_0_)?\[(2[1-9]|3[0-4])\]|_slr2_[qr]_reg).*}]
 
 # Balanced squarer tiles anchored at module hierarchy (matches limbs_in_slr0/1/2)
 add_cells_to_pblock [get_pblocks pblock_CL_SLR0] [get_cells -hier -regexp {.*gen_tile\[([0-9]|10)\]\.(u_lo_sum|u_hi_sum|gen_mul\[[0-9]+\]\.u_mul)$}]
-add_cells_to_pblock [get_pblocks pblock_CL_SLR0] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ "FD.*"} {.*gen_tile\[([0-9]|10)\]\.(is_(lo|hi)_s[01]_q_reg|slice_m_tile_q_reg|en_s[12]_tile_q_reg).*}]
+add_cells_to_pblock [get_pblocks pblock_CL_SLR0] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ "FD.*"} {.*gen_tile\[([0-9]|10)\]\.is_(lo|hi)_s[01]_q_reg.*}]
 
 add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -regexp {.*gen_tile\[(1[1-9]|20)\]\.(u_lo_sum|u_hi_sum|gen_mul\[[0-9]+\]\.u_mul)$}]
-add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ "FD.*"} {.*gen_tile\[(1[1-9]|20)\]\.(is_(lo|hi)_s[01]_q_reg|slice_m_tile_q_reg|en_s[12]_tile_q_reg).*}]
+add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ "FD.*"} {.*gen_tile\[(1[1-9]|20)\]\.is_(lo|hi)_s[01]_q_reg.*}]
 
 add_cells_to_pblock [get_pblocks pblock_CL_SLR2] [get_cells -hier -regexp {.*(gen_tile\[(2[1-9]|3[0-9]|4[0-7])\]\.(u_lo_sum|u_hi_sum|gen_mul\[[0-9]+\]\.u_mul)|u_top_mul|top_prod_s2_q_reg)$}]
-add_cells_to_pblock [get_pblocks pblock_CL_SLR2] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ "FD.*"} {.*(gen_tile\[(2[1-9]|3[0-9]|4[0-7])\]\.(is_(lo|hi)_s[01]_q_reg|slice_m_tile_q_reg|en_s[12]_tile_q_reg)|slice_m_top_q_reg|en_s[12]_top_q_reg).*}]
+add_cells_to_pblock [get_pblocks pblock_CL_SLR2] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ "FD.*"} {.*gen_tile\[(2[1-9]|3[0-9]|4[0-7])\]\.is_(lo|hi)_s[01]_q_reg.*}]

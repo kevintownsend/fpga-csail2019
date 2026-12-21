@@ -27,10 +27,16 @@ module reduction_table_bank #(
     input  logic [ADDR_W-1:0]                       wr_addr,
     input  logic [WORD_IDX_W-1:0]                   wr_word_idx,
     input  logic [31:0]                             wr_data,
-    // Multi-phase 2-cycle synchronous TDP read port (rd_en -> oreg_en)
-    input  logic                                    rd_en,
-    input  logic                                    oreg_en,
-    input  logic [PHASE_W-1:0]                      rd_phase,
+    // Multi-phase 2-cycle synchronous TDP read port (per-SLR replicated control)
+    input  logic                                    rd_en_slr0,
+    input  logic                                    rd_en_slr1,
+    input  logic                                    rd_en_slr2,
+    input  logic                                    oreg_en_slr0,
+    input  logic                                    oreg_en_slr1,
+    input  logic                                    oreg_en_slr2,
+    input  logic [PHASE_W-1:0]                      rd_phase_slr0,
+    input  logic [PHASE_W-1:0]                      rd_phase_slr1,
+    input  logic [PHASE_W-1:0]                      rd_phase_slr2,
     input  logic [REDUCE_LIMBS-1:0][LIMB_BITS-1:0]  vp_limbs,
     output logic [NUM_BANKS-1:0][MOD_BITS-1:0]      port_a_out,
     output logic [NUM_BANKS-1:0][MOD_BITS-1:0]      port_b_out
@@ -45,6 +51,8 @@ module reduction_table_bank #(
   localparam int BANK_ADDR_W    = SLOT_W + TABLE_CHUNK_W;
   localparam int STAGE_BITS     = WORDS_PER_ENTRY * 32;
   localparam int NUM_SLICES     = (MOD_BITS + 71) / 72;
+  localparam int SLICE_SLR0_END = (NUM_SLICES == 43) ? 15 : ((NUM_SLICES >= 3) ? ((NUM_SLICES + 2) / 3) : 1);
+  localparam int SLICE_SLR1_END = (NUM_SLICES == 43) ? 29 : ((NUM_SLICES >= 3) ? (((2 * NUM_SLICES) + 1) / 3) : NUM_SLICES);
   localparam bit USE_ULTRA      = (MOD_BITS >= 1024);
 
   logic [STAGE_BITS-1:0] wr_stage_q;
@@ -109,8 +117,6 @@ module reduction_table_bank #(
 
       logic [READ_PHASES-1:0][BANK_ADDR_W-1:0] cand_addr_a;
       logic [READ_PHASES-1:0][BANK_ADDR_W-1:0] cand_addr_b;
-      logic [BANK_ADDR_W-1:0]                  rd_addr_a;
-      logic [BANK_ADDR_W-1:0]                  rd_addr_b;
       logic                                    wr_bank_en;
       logic [BANK_ADDR_W-1:0]                  wr_bank_addr;
 
@@ -133,9 +139,6 @@ module reduction_table_bank #(
         end
       end
 
-      assign rd_addr_a = cand_addr_a[rd_phase];
-      assign rd_addr_b = cand_addr_b[rd_phase];
-
       always_comb begin
         logic [SLOT_W-1:0] wr_slot;
         wr_bank_en = 1'b0;
@@ -153,9 +156,16 @@ module reduction_table_bank #(
       if (TABLE_ROM_MODE) begin : gen_rom
         // BRAM ROM mode (UltraRAM does not support initial contents).
         (* rom_style = "block" *)
-        logic [MOD_BITS-1:0] mem [0:BANK_DEPTH-1];
-        logic [MOD_BITS-1:0] rom_reg_a;
-        logic [MOD_BITS-1:0] rom_reg_b;
+        logic [MOD_BITS-1:0]    mem [0:BANK_DEPTH-1];
+        logic [MOD_BITS-1:0]    rom_reg_a;
+        logic [MOD_BITS-1:0]    rom_reg_b;
+        logic [BANK_ADDR_W-1:0] rd_addr_a_rom;
+        logic [BANK_ADDR_W-1:0] rd_addr_b_rom;
+        logic                   _unused_slr_rom;
+
+        assign _unused_slr_rom = &{1'b0, rd_en_slr0, rd_en_slr2, oreg_en_slr0, oreg_en_slr2, rd_phase_slr0, rd_phase_slr2};
+        assign rd_addr_a_rom   = cand_addr_a[rd_phase_slr1];
+        assign rd_addr_b_rom   = cand_addr_b[rd_phase_slr1];
 
         initial begin
           logic [MOD_BITS-1:0] slot_tmp [0:SLOT_DEPTH-1];
@@ -179,33 +189,84 @@ module reduction_table_bank #(
         end
 
         always_ff @(posedge clk) begin
-          if (rd_en) begin
-            rom_reg_a <= mem[rd_addr_a];
+          if (rd_en_slr1) begin
+            rom_reg_a <= mem[rd_addr_a_rom];
           end
-          if (oreg_en) begin
+          if (oreg_en_slr1) begin
             port_a_out[g_b] <= rom_reg_a;
           end
         end
 
         always_ff @(posedge clk) begin
-          if (rd_en) begin
-            rom_reg_b <= mem[rd_addr_b];
+          if (rd_en_slr1) begin
+            rom_reg_b <= mem[rd_addr_b_rom];
           end
-          if (oreg_en) begin
+          if (oreg_en_slr1) begin
             port_b_out[g_b] <= rom_reg_b;
           end
         end
       end else begin : gen_ram
-        logic                  ena_bank;
-        logic [BANK_ADDR_W-1:0] addra_bank;
+        logic [BANK_ADDR_W-1:0] rd_addr_a_slr0;
+        logic [BANK_ADDR_W-1:0] rd_addr_a_slr1;
+        logic [BANK_ADDR_W-1:0] rd_addr_a_slr2;
+        logic [BANK_ADDR_W-1:0] rd_addr_b_slr0;
+        logic [BANK_ADDR_W-1:0] rd_addr_b_slr1;
+        logic [BANK_ADDR_W-1:0] rd_addr_b_slr2;
+        logic                   ena_bank_slr0;
+        logic                   ena_bank_slr1;
+        logic                   ena_bank_slr2;
+        logic [BANK_ADDR_W-1:0] addra_bank_slr0;
+        logic [BANK_ADDR_W-1:0] addra_bank_slr1;
+        logic [BANK_ADDR_W-1:0] addra_bank_slr2;
 
-        assign ena_bank   = wr_bank_en || rd_en;
-        assign addra_bank = wr_bank_en ? wr_bank_addr : rd_addr_a;
+        assign rd_addr_a_slr0  = cand_addr_a[rd_phase_slr0];
+        assign rd_addr_a_slr1  = cand_addr_a[rd_phase_slr1];
+        assign rd_addr_a_slr2  = cand_addr_a[rd_phase_slr2];
+        assign rd_addr_b_slr0  = cand_addr_b[rd_phase_slr0];
+        assign rd_addr_b_slr1  = cand_addr_b[rd_phase_slr1];
+        assign rd_addr_b_slr2  = cand_addr_b[rd_phase_slr2];
+
+        assign ena_bank_slr0   = wr_bank_en || rd_en_slr0;
+        assign ena_bank_slr1   = wr_bank_en || rd_en_slr1;
+        assign ena_bank_slr2   = wr_bank_en || rd_en_slr2;
+        assign addra_bank_slr0 = wr_bank_en ? wr_bank_addr : rd_addr_a_slr0;
+        assign addra_bank_slr1 = wr_bank_en ? wr_bank_addr : rd_addr_a_slr1;
+        assign addra_bank_slr2 = wr_bank_en ? wr_bank_addr : rd_addr_a_slr2;
 
         // Slice MOD_BITS into 72-bit native URAM288/RAMB36E2 width slices.
         for (g_s = 0; g_s < NUM_SLICES; g_s = g_s + 1) begin : gen_slice
           localparam int SLICE_OFF = g_s * 72;
           localparam int SLICE_W   = ((SLICE_OFF + 72) <= MOD_BITS) ? 72 : (MOD_BITS - SLICE_OFF);
+
+          logic                   sl_ena;
+          logic [BANK_ADDR_W-1:0] sl_addra;
+          logic                   sl_regcea;
+          logic                   sl_enb;
+          logic [BANK_ADDR_W-1:0] sl_addrb;
+          logic                   sl_regceb;
+
+          if (g_s < SLICE_SLR0_END) begin : gen_ctrl_slr0
+            assign sl_ena    = ena_bank_slr0;
+            assign sl_addra  = addra_bank_slr0;
+            assign sl_regcea = oreg_en_slr0;
+            assign sl_enb    = rd_en_slr0;
+            assign sl_addrb  = rd_addr_b_slr0;
+            assign sl_regceb = oreg_en_slr0;
+          end else if (g_s < SLICE_SLR1_END) begin : gen_ctrl_slr1
+            assign sl_ena    = ena_bank_slr1;
+            assign sl_addra  = addra_bank_slr1;
+            assign sl_regcea = oreg_en_slr1;
+            assign sl_enb    = rd_en_slr1;
+            assign sl_addrb  = rd_addr_b_slr1;
+            assign sl_regceb = oreg_en_slr1;
+          end else begin : gen_ctrl_slr2
+            assign sl_ena    = ena_bank_slr2;
+            assign sl_addra  = addra_bank_slr2;
+            assign sl_regcea = oreg_en_slr2;
+            assign sl_enb    = rd_en_slr2;
+            assign sl_addrb  = rd_addr_b_slr2;
+            assign sl_regceb = oreg_en_slr2;
+          end
 
           tdp_ram_slice #(
               .DATA_W    (SLICE_W),
@@ -214,15 +275,15 @@ module reduction_table_bank #(
               .USE_ULTRA (USE_ULTRA)
           ) u_slice (
               .clk    (clk),
-              .ena    (ena_bank),
+              .ena    (sl_ena),
               .wea    (wr_bank_en),
-              .addra  (addra_bank),
+              .addra  (sl_addra),
               .dina   (commit_data[SLICE_OFF +: SLICE_W]),
-              .regcea (oreg_en),
+              .regcea (sl_regcea),
               .douta  (port_a_out[g_b][SLICE_OFF +: SLICE_W]),
-              .enb    (rd_en),
-              .addrb  (rd_addr_b),
-              .regceb (oreg_en),
+              .enb    (sl_enb),
+              .addrb  (sl_addrb),
+              .regceb (sl_regceb),
               .doutb  (port_b_out[g_b][SLICE_OFF +: SLICE_W])
           );
         end

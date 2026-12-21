@@ -27,16 +27,11 @@ module horner_reducer #(
 ) (
     input  logic                                    clk,
     input  logic                                    rst_n,
-    input  logic                                    rd_en,
-    input  logic                                    oreg_en,
-    input  logic [PHASE_W-1:0]                      rd_phase,
-    input  logic                                    sum_s1_en,
-    input  logic [PHASE_W-1:0]                      sum_s1_phase,
-    input  logic                                    acc_sum_en,
-    input  logic [PHASE_W-1:0]                      acc_phase,
-    input  logic                                    acc_norm_en,
-    input  logic                                    acc_clr,
-    input  logic                                    is_last,
+    // Pre-registered schedule inputs (1 cycle ahead of rd_en; replicated locally per SLR)
+    input  logic                                    rd_en_pre,
+    input  logic [PHASE_W-1:0]                      rd_phase_pre,
+    input  logic                                    is_last_pre,
+    input  logic                                    clr_pre,
     input  logic [REDUCE_LIMBS-1:0][S_LIMB_W-1:0]   hi_limbs,
     input  logic [1:0][S_LIMB_W-1:0]                lo_spill,
     input  logic [BASE_LIMBS-1:0][S_LIMB_W-1:0]     x_lo,
@@ -59,10 +54,141 @@ module horner_reducer #(
   localparam int NUM_PHASE_IN   = (2 * NUM_BANKS) + 2;
   localparam int ACC_COL_W      = LIMB_W + clog2_safe(NUM_TABLES + 6);
   localparam int ACC_CARRY_W    = ACC_COL_W - LIMB_W;
+  localparam int COL_SLR0_END   = (BASE_LIMBS == 192) ? 68  : ((BASE_LIMBS >= 3) ? ((BASE_LIMBS + 2) / 3) : 1);
+  localparam int COL_SLR1_END   = (BASE_LIMBS == 192) ? 130 : ((BASE_LIMBS >= 3) ? (((2 * BASE_LIMBS) + 1) / 3) : BASE_LIMBS);
+
+  // Per-SLR local control shift-register pipelines (avoids SLR0->SLR2->SLR0 control bounce).
+  (* equivalent_register_removal = "no" *) logic               rd_en_slr0_q;
+  (* equivalent_register_removal = "no" *) logic               rd_en_slr1_q;
+  (* equivalent_register_removal = "no" *) logic               rd_en_slr2_q;
+  (* equivalent_register_removal = "no" *) logic [PHASE_W-1:0] rd_phase_slr0_q;
+  (* equivalent_register_removal = "no" *) logic [PHASE_W-1:0] rd_phase_slr1_q;
+  (* equivalent_register_removal = "no" *) logic [PHASE_W-1:0] rd_phase_slr2_q;
+  (* equivalent_register_removal = "no" *) logic               is_last_slr0_q;
+  (* equivalent_register_removal = "no" *) logic               is_last_slr1_q;
+  (* equivalent_register_removal = "no" *) logic               is_last_slr2_q;
+  (* equivalent_register_removal = "no" *) logic               oreg_en_slr0_q;
+  (* equivalent_register_removal = "no" *) logic               oreg_en_slr1_q;
+  (* equivalent_register_removal = "no" *) logic               oreg_en_slr2_q;
+  (* equivalent_register_removal = "no" *) logic [PHASE_W-1:0] oreg_phase_slr0_q;
+  (* equivalent_register_removal = "no" *) logic [PHASE_W-1:0] oreg_phase_slr1_q;
+  (* equivalent_register_removal = "no" *) logic [PHASE_W-1:0] oreg_phase_slr2_q;
+  (* equivalent_register_removal = "no" *) logic               sum_s1_en_slr0_q;
+  (* equivalent_register_removal = "no" *) logic               sum_s1_en_slr1_q;
+  (* equivalent_register_removal = "no" *) logic               sum_s1_en_slr2_q;
+  (* equivalent_register_removal = "no" *) logic [PHASE_W-1:0] sum_s1_phase_slr0_q;
+  (* equivalent_register_removal = "no" *) logic [PHASE_W-1:0] sum_s1_phase_slr1_q;
+  (* equivalent_register_removal = "no" *) logic [PHASE_W-1:0] sum_s1_phase_slr2_q;
+  (* equivalent_register_removal = "no" *) logic               sum_s1_ph0_slr0_q;
+  (* equivalent_register_removal = "no" *) logic               sum_s1_ph0_slr1_q;
+  (* equivalent_register_removal = "no" *) logic               sum_s1_ph0_slr2_q;
+  (* equivalent_register_removal = "no" *) logic               sum_s1_ph0_last_slr0_q;
+  (* equivalent_register_removal = "no" *) logic               sum_s1_ph0_last_slr1_q;
+  (* equivalent_register_removal = "no" *) logic               sum_s1_ph0_last_slr2_q;
+  (* equivalent_register_removal = "no" *) logic               acc_sum_en_slr0_q;
+  (* equivalent_register_removal = "no" *) logic               acc_sum_en_slr1_q;
+  (* equivalent_register_removal = "no" *) logic               acc_sum_en_slr2_q;
+  (* equivalent_register_removal = "no" *) logic [PHASE_W-1:0] acc_phase_slr0_q;
+  (* equivalent_register_removal = "no" *) logic [PHASE_W-1:0] acc_phase_slr1_q;
+  (* equivalent_register_removal = "no" *) logic [PHASE_W-1:0] acc_phase_slr2_q;
+  (* equivalent_register_removal = "no" *) logic               acc_norm_en_slr0_q;
+  (* equivalent_register_removal = "no" *) logic               acc_norm_en_slr1_q;
+  (* equivalent_register_removal = "no" *) logic               acc_norm_en_slr2_q;
+  (* equivalent_register_removal = "no" *) logic               acc_clr_slr0_q;
+  (* equivalent_register_removal = "no" *) logic               acc_clr_slr1_q;
+  (* equivalent_register_removal = "no" *) logic               acc_clr_slr2_q;
+
+  always_ff @(posedge clk) begin
+    if (!rst_n || clr_pre) begin
+      rd_en_slr0_q           <= 1'b0;
+      rd_en_slr1_q           <= 1'b0;
+      rd_en_slr2_q           <= 1'b0;
+      rd_phase_slr0_q        <= '0;
+      rd_phase_slr1_q        <= '0;
+      rd_phase_slr2_q        <= '0;
+      is_last_slr0_q         <= 1'b0;
+      is_last_slr1_q         <= 1'b0;
+      is_last_slr2_q         <= 1'b0;
+      oreg_en_slr0_q         <= 1'b0;
+      oreg_en_slr1_q         <= 1'b0;
+      oreg_en_slr2_q         <= 1'b0;
+      oreg_phase_slr0_q      <= '0;
+      oreg_phase_slr1_q      <= '0;
+      oreg_phase_slr2_q      <= '0;
+      sum_s1_en_slr0_q       <= 1'b0;
+      sum_s1_en_slr1_q       <= 1'b0;
+      sum_s1_en_slr2_q       <= 1'b0;
+      sum_s1_phase_slr0_q    <= '0;
+      sum_s1_phase_slr1_q    <= '0;
+      sum_s1_phase_slr2_q    <= '0;
+      sum_s1_ph0_slr0_q      <= 1'b0;
+      sum_s1_ph0_slr1_q      <= 1'b0;
+      sum_s1_ph0_slr2_q      <= 1'b0;
+      sum_s1_ph0_last_slr0_q <= 1'b0;
+      sum_s1_ph0_last_slr1_q <= 1'b0;
+      sum_s1_ph0_last_slr2_q <= 1'b0;
+      acc_sum_en_slr0_q      <= 1'b0;
+      acc_sum_en_slr1_q      <= 1'b0;
+      acc_sum_en_slr2_q      <= 1'b0;
+      acc_phase_slr0_q       <= '0;
+      acc_phase_slr1_q       <= '0;
+      acc_phase_slr2_q       <= '0;
+      acc_norm_en_slr0_q     <= 1'b0;
+      acc_norm_en_slr1_q     <= 1'b0;
+      acc_norm_en_slr2_q     <= 1'b0;
+      acc_clr_slr0_q         <= 1'b1;
+      acc_clr_slr1_q         <= 1'b1;
+      acc_clr_slr2_q         <= 1'b1;
+    end else begin
+      rd_en_slr0_q    <= rd_en_pre;
+      rd_en_slr1_q    <= rd_en_pre;
+      rd_en_slr2_q    <= rd_en_pre;
+      rd_phase_slr0_q <= rd_phase_pre;
+      rd_phase_slr1_q <= rd_phase_pre;
+      rd_phase_slr2_q <= rd_phase_pre;
+      if (rd_en_pre && (rd_phase_pre == '0)) begin
+        is_last_slr0_q <= is_last_pre;
+        is_last_slr1_q <= is_last_pre;
+        is_last_slr2_q <= is_last_pre;
+      end
+
+      oreg_en_slr0_q    <= rd_en_slr0_q;
+      oreg_en_slr1_q    <= rd_en_slr1_q;
+      oreg_en_slr2_q    <= rd_en_slr2_q;
+      oreg_phase_slr0_q <= rd_phase_slr0_q;
+      oreg_phase_slr1_q <= rd_phase_slr1_q;
+      oreg_phase_slr2_q <= rd_phase_slr2_q;
+
+      sum_s1_en_slr0_q       <= oreg_en_slr0_q;
+      sum_s1_en_slr1_q       <= oreg_en_slr1_q;
+      sum_s1_en_slr2_q       <= oreg_en_slr2_q;
+      sum_s1_phase_slr0_q    <= oreg_phase_slr0_q;
+      sum_s1_phase_slr1_q    <= oreg_phase_slr1_q;
+      sum_s1_phase_slr2_q    <= oreg_phase_slr2_q;
+      sum_s1_ph0_slr0_q      <= oreg_en_slr0_q && (oreg_phase_slr0_q == '0);
+      sum_s1_ph0_slr1_q      <= oreg_en_slr1_q && (oreg_phase_slr1_q == '0);
+      sum_s1_ph0_slr2_q      <= oreg_en_slr2_q && (oreg_phase_slr2_q == '0);
+      sum_s1_ph0_last_slr0_q <= oreg_en_slr0_q && (oreg_phase_slr0_q == '0) && is_last_slr0_q;
+      sum_s1_ph0_last_slr1_q <= oreg_en_slr1_q && (oreg_phase_slr1_q == '0) && is_last_slr1_q;
+      sum_s1_ph0_last_slr2_q <= oreg_en_slr2_q && (oreg_phase_slr2_q == '0) && is_last_slr2_q;
+
+      acc_sum_en_slr0_q  <= sum_s1_en_slr0_q;
+      acc_sum_en_slr1_q  <= sum_s1_en_slr1_q;
+      acc_sum_en_slr2_q  <= sum_s1_en_slr2_q;
+      acc_phase_slr0_q   <= sum_s1_phase_slr0_q;
+      acc_phase_slr1_q   <= sum_s1_phase_slr1_q;
+      acc_phase_slr2_q   <= sum_s1_phase_slr2_q;
+      acc_norm_en_slr0_q <= acc_sum_en_slr0_q && (acc_phase_slr0_q == PHASE_W'(READ_PHASES - 1)) && !is_last_slr0_q;
+      acc_norm_en_slr1_q <= acc_sum_en_slr1_q && (acc_phase_slr1_q == PHASE_W'(READ_PHASES - 1)) && !is_last_slr1_q;
+      acc_norm_en_slr2_q <= acc_sum_en_slr2_q && (acc_phase_slr2_q == PHASE_W'(READ_PHASES - 1)) && !is_last_slr2_q;
+      acc_clr_slr0_q     <= acc_sum_en_slr0_q && (acc_phase_slr0_q == PHASE_W'(READ_PHASES - 1)) && is_last_slr0_q;
+      acc_clr_slr1_q     <= acc_sum_en_slr1_q && (acc_phase_slr1_q == PHASE_W'(READ_PHASES - 1)) && is_last_slr1_q;
+      acc_clr_slr2_q     <= acc_sum_en_slr2_q && (acc_phase_slr2_q == PHASE_W'(READ_PHASES - 1)) && is_last_slr2_q;
+    end
+  end
 
   logic [BASE_LIMBS-1:0][LIMB_BITS-1:0]    a_lo_comb;
   logic [BASE_LIMBS-1:0][LIMB_BITS-1:0]    a_lo_q;
-  logic                                    is_last_q;
   logic [REDUCE_LIMBS-1:0][LIMB_BITS-1:0]  vp_m;
   logic [REDUCE_LIMBS-1:0][LIMB_BITS-1:0]  vp_m_q;
   logic [REDUCE_LIMBS-1:0][LIMB_BITS-1:0]  vp_to_tables;
@@ -95,7 +221,7 @@ module horner_reducer #(
       v_m_comb[u] =
           V_W'(hi_limbs[u]) +
           ((u <= WINDOW_LIMBS) ? V_W'(a_hi_comb[u]) : '0) +
-          ((is_last && (u < 2)) ? V_W'(lo_spill[u]) : '0);
+          ((is_last_slr1_q && (u < 2)) ? V_W'(lo_spill[u]) : '0);
     end
 
     carry_v_comb = '0;
@@ -106,14 +232,28 @@ module horner_reducer #(
   end
 
   always_ff @(posedge clk) begin
-    if (rd_en && (rd_phase == '0)) begin
-      a_lo_q    <= a_lo_comb;
-      is_last_q <= is_last;
-      vp_m_q    <= vp_m;
+    for (int j = 0; j < BASE_LIMBS; j = j + 1) begin
+      if (j < COL_SLR0_END) begin
+        if (rd_en_slr0_q && (rd_phase_slr0_q == '0)) begin
+          a_lo_q[j] <= a_lo_comb[j];
+        end
+      end else if (j < COL_SLR1_END) begin
+        if (rd_en_slr1_q && (rd_phase_slr1_q == '0)) begin
+          a_lo_q[j] <= a_lo_comb[j];
+        end
+      end else begin
+        if (rd_en_slr2_q && (rd_phase_slr2_q == '0)) begin
+          a_lo_q[j] <= a_lo_comb[j];
+        end
+      end
+    end
+
+    if (rd_en_slr1_q && (rd_phase_slr1_q == '0)) begin
+      vp_m_q <= vp_m;
     end
   end
 
-  assign vp_to_tables = (rd_phase == '0) ? vp_m : vp_m_q;
+  assign vp_to_tables = (rd_phase_slr1_q == '0) ? vp_m : vp_m_q;
 
   reduction_table_bank #(
       .MOD_BITS        (MOD_BITS),
@@ -139,9 +279,15 @@ module horner_reducer #(
       .wr_addr     (tbl_wr_addr),
       .wr_word_idx (tbl_wr_word_idx),
       .wr_data     (tbl_wr_data),
-      .rd_en       (rd_en),
-      .oreg_en     (oreg_en),
-      .rd_phase    (rd_phase),
+      .rd_en_slr0    (rd_en_slr0_q),
+      .rd_en_slr1    (rd_en_slr1_q),
+      .rd_en_slr2    (rd_en_slr2_q),
+      .oreg_en_slr0  (oreg_en_slr0_q),
+      .oreg_en_slr1  (oreg_en_slr1_q),
+      .oreg_en_slr2  (oreg_en_slr2_q),
+      .rd_phase_slr0 (rd_phase_slr0_q),
+      .rd_phase_slr1 (rd_phase_slr1_q),
+      .rd_phase_slr2 (rd_phase_slr2_q),
       .vp_limbs    (vp_to_tables),
       .port_a_out  (port_a_out),
       .port_b_out  (port_b_out)
@@ -169,20 +315,45 @@ module horner_reducer #(
   generate
     for (g_j = 0; g_j < BASE_LIMBS; g_j = g_j + 1) begin : gen_col
       logic [NUM_PHASE_IN-1:0][S_LIMB_W-1:0] sum_in;
+      logic                                  col_sum_s1_en;
+      logic [PHASE_W-1:0]                    col_sum_s1_phase;
+      logic                                  col_sum_s1_ph0;
+      logic                                  col_sum_s1_ph0_last;
+      logic [PHASE_W-1:0]                    col_acc_phase;
+
+      if (g_j < COL_SLR0_END) begin : gen_col_ctrl_slr0
+        assign col_sum_s1_en       = sum_s1_en_slr0_q;
+        assign col_sum_s1_phase    = sum_s1_phase_slr0_q;
+        assign col_sum_s1_ph0      = sum_s1_ph0_slr0_q;
+        assign col_sum_s1_ph0_last = sum_s1_ph0_last_slr0_q;
+        assign col_acc_phase       = acc_phase_slr0_q;
+      end else if (g_j < COL_SLR1_END) begin : gen_col_ctrl_slr1
+        assign col_sum_s1_en       = sum_s1_en_slr1_q;
+        assign col_sum_s1_phase    = sum_s1_phase_slr1_q;
+        assign col_sum_s1_ph0      = sum_s1_ph0_slr1_q;
+        assign col_sum_s1_ph0_last = sum_s1_ph0_last_slr1_q;
+        assign col_acc_phase       = acc_phase_slr1_q;
+      end else begin : gen_col_ctrl_slr2
+        assign col_sum_s1_en       = sum_s1_en_slr2_q;
+        assign col_sum_s1_phase    = sum_s1_phase_slr2_q;
+        assign col_sum_s1_ph0      = sum_s1_ph0_slr2_q;
+        assign col_sum_s1_ph0_last = sum_s1_ph0_last_slr2_q;
+        assign col_acc_phase       = acc_phase_slr2_q;
+      end
 
       for (g_b = 0; g_b < NUM_BANKS; g_b = g_b + 1) begin : gen_bank_in
         assign sum_in[2 * g_b] =
-            bank_pa_valid[g_b][sum_s1_phase] ?
+            bank_pa_valid[g_b][col_sum_s1_phase] ?
             S_LIMB_W'(port_a_out[g_b][g_j * LIMB_W +: LIMB_W]) : '0;
         assign sum_in[(2 * g_b) + 1] =
-            bank_pb_valid[g_b][sum_s1_phase] ?
+            bank_pb_valid[g_b][col_sum_s1_phase] ?
             S_LIMB_W'(port_b_out[g_b][g_j * LIMB_W +: LIMB_W]) : '0;
       end
 
       assign sum_in[2 * NUM_BANKS] =
-          (sum_s1_phase == '0) ? S_LIMB_W'(a_lo_q[g_j]) : '0;
+          col_sum_s1_ph0 ? S_LIMB_W'(a_lo_q[g_j]) : '0;
       assign sum_in[(2 * NUM_BANKS) + 1] =
-          ((sum_s1_phase == '0) && is_last_q) ? x_lo[g_j] : '0;
+          col_sum_s1_ph0_last ? x_lo[g_j] : '0;
 
       col_compressor #(
           .NUM_INPUTS (NUM_PHASE_IN),
@@ -193,12 +364,12 @@ module horner_reducer #(
       ) u_col_sum (
           .clk     (clk),
           .rst_n   (rst_n),
-          .en      (sum_s1_en),
+          .en      (col_sum_s1_en),
           .in_vals (sum_in),
           .sum_out (phase_sum[g_j])
       );
 
-      assign col_total[g_j] = ((acc_phase == '0) ? '0 : partial_col_q[g_j]) + phase_sum[g_j];
+      assign col_total[g_j] = ((col_acc_phase == '0) ? '0 : partial_col_q[g_j]) + phase_sum[g_j];
     end
   endgenerate
 
@@ -216,14 +387,48 @@ module horner_reducer #(
     if (!rst_n) begin
       acc_q         <= '0;
       partial_col_q <= '0;
-    end else if (acc_clr) begin
-      acc_q         <= '0;
-      partial_col_q <= '0;
-    end else if (acc_norm_en) begin
-      acc_q         <= next_acc_comb;
-      partial_col_q <= '0;
-    end else if (acc_sum_en) begin
-      partial_col_q <= col_total;
+    end else begin
+      for (int j = 0; j < COL_SLR0_END; j = j + 1) begin
+        if (acc_clr_slr0_q) begin
+          acc_q[j]         <= '0;
+          partial_col_q[j] <= '0;
+        end else if (acc_norm_en_slr0_q) begin
+          acc_q[j]         <= next_acc_comb[j];
+          partial_col_q[j] <= '0;
+        end else if (acc_sum_en_slr0_q) begin
+          partial_col_q[j] <= col_total[j];
+        end
+      end
+
+      for (int j = COL_SLR0_END; j < COL_SLR1_END; j = j + 1) begin
+        if (acc_clr_slr1_q) begin
+          acc_q[j]         <= '0;
+          partial_col_q[j] <= '0;
+        end else if (acc_norm_en_slr1_q) begin
+          acc_q[j]         <= next_acc_comb[j];
+          partial_col_q[j] <= '0;
+        end else if (acc_sum_en_slr1_q) begin
+          partial_col_q[j] <= col_total[j];
+        end
+      end
+
+      for (int j = COL_SLR1_END; j < BASE_LIMBS; j = j + 1) begin
+        if (acc_clr_slr2_q) begin
+          acc_q[j]         <= '0;
+          partial_col_q[j] <= '0;
+        end else if (acc_norm_en_slr2_q) begin
+          acc_q[j]         <= next_acc_comb[j];
+          partial_col_q[j] <= '0;
+        end else if (acc_sum_en_slr2_q) begin
+          partial_col_q[j] <= col_total[j];
+        end
+      end
+
+      if (acc_clr_slr2_q) begin
+        acc_q[BASE_LIMBS] <= '0;
+      end else if (acc_norm_en_slr2_q) begin
+        acc_q[BASE_LIMBS] <= next_acc_comb[BASE_LIMBS];
+      end
     end
   end
 
