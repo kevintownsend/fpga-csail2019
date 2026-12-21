@@ -1,6 +1,6 @@
 # Architecture Specification
 
-> **Status:** v1.0 Implemented Architecture — Core RTL, AWS F2 Small Shell wrapper, C11/Python runtime, and verification suites are implemented and verified locally. Locked 3072-bit production defaults in [`cl_csail2019_defines.vh`](../aws/cl_csail2019/design/cl_csail2019_defines.vh): `MOD_BITS=3072`, `FOLD_FACTOR=6`, `TABLE_CHUNK_W=9`, `READ_PHASES=2`, `TABLE_ROM_MODE=0`, **`CYC_PER_ITER=40`** (`3,121 DSP48E2`, `774 URAM288`). Full 3072-bit AWS F2 Small Shell timing closure on `XCVU47P` is actively in progress.
+> **Status:** v1.0 Implemented Architecture — Core RTL, AWS F2 Small Shell wrapper, C11/Python runtime, and verification suites are implemented and verified locally. Locked 3072-bit production defaults in [`cl_csail2019_defines.vh`](../aws/cl_csail2019/design/cl_csail2019_defines.vh): `MOD_BITS=3072`, `FOLD_FACTOR=6`, `TABLE_CHUNK_W=9`, `READ_PHASES=3`, `TABLE_ROM_MODE=0`, **`CYC_PER_ITER=59`** (`3,121 DSP48E2`, `516 URAM288`). Full 3072-bit AWS F2 Small Shell timing closure on `XCVU47P` is actively in progress.
 
 ## 1. Problem Specification
 
@@ -135,9 +135,9 @@ Each slice m (READ_PHASES + 4 cycles, e.g. 6 cycles for READ_PHASES = 2):
 
 Total loop latency per sequential squaring:
 
-$$N_{\text{cyc}} = M \cdot (\text{READ\_PHASES} + 4) + 4$$
+$$N_{\text{cyc}} = M \cdot (\text{READ\_PHASES} + 6) + 5$$
 
-For the locked 3072-bit default (`M = 6`, `READ_PHASES = 2`), **`CYC_PER_ITER = 40` cycles/squaring** (`~6.25M sq/s` at 250 MHz). The schedule decoder in `csail2019_solver_core.sv` is intentionally decoupled from external `start`/`soft_reset` (clearing `acc_q`/`partial_col_q` and setting `slice_m_tile_q = 0` whenever `fsm_state_q != STATE_RUN`) so host-control nets never feed combinational datapath cones.
+For the locked 3072-bit default (`M = 6`, `READ_PHASES = 3`), **`CYC_PER_ITER = 59` cycles/squaring** (`~4.24M sq/s` at 250 MHz). Both `state_mid_q → state_slr{0,1,2}_q` (`PH_STATE_DIST`) and `vp_m → vp_m_slr1_q → vp_m_slr{0,1_d,2}_q` (`vp_prep`/`vp_dist`) route strictly via `SLR1` hubs so every `URAM288` address and operand register update spans at most one SLR boundary with zero cross-SLR combinational control nets.
 
 ### 4.3 True Dual-Port `URAM288` Table-Based Modular Reduction
 
@@ -149,7 +149,8 @@ encoded in 16-bit canonical limb format. [`reduction_table_bank.sv`](../rtl/prim
 
 | `FOLD_FACTOR` ($M$) | `reduce_limbs` ($K_L+3$) | Tables ($c=9$) | `READ_PHASES` | TDP Banks | `URAM288` (`banks × 43`) | % of `XCVU47P` (`960`) |
 | --- | --- | --- | --- | --- | --- | --- |
-| **`6` (default)** | `35` | `70` | **`2`** | **`18`** | **`774`** (`270 / 252 / 252`) | **`80.6%`** (requires 3 SLRs) |
+| **`6` (default)** | `35` | `70` | **`3`** | **`12`** | **`516`** (`180 / 168 / 168`) | **`53.8%`** (3 SLRs) |
+| `6` | `35` | `70` | `2` | `18` | `774` (`270 / 252 / 252`) | `80.6%` (3 SLRs) |
 | `4` | `51` | `102` | `2` | `26` | `1,118` | `116.5%` (exceeds device) |
 
 Two compile-time table modes are supported via `TABLE_ROM_MODE`:
@@ -167,9 +168,9 @@ Two compile-time table modes are supported via `TABLE_ROM_MODE`:
 | `NUM_LIMBS` | `193` | `193` | $\lceil N / w \rceil + 1$ guard limb |
 | `FOLD_FACTOR` | `6` | `6` | Multi-cycle folding factor $M \in \{4, 6\}$ |
 | `TABLE_CHUNK_W` | `9` | `9` | Reduction lookup chunk width $c$ (512- + 256-entry tables per limb) |
-| `READ_PHASES` | `1` | `2` | Multi-phase TDP reads per Horner step (`4` tables/bank at `p=2`) |
+| `READ_PHASES` | `1` | `3` | Multi-phase TDP reads per Horner step (`6` tables/bank at `p=3`) |
 | `TABLE_ROM_MODE` | `0` | `0` | `0`: runtime-loadable memory; `1`: compile-time initialized ROM |
-| `CYC_PER_ITER` | derived | `40` | `FOLD_FACTOR * (READ_PHASES + 4) + 4` cycles per squaring |
+| `CYC_PER_ITER` | derived | `59` | `FOLD_FACTOR * (READ_PHASES + 6) + 5` cycles per squaring |
 
 ---
 
