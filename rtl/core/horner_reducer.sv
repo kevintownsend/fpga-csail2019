@@ -27,7 +27,8 @@ module horner_reducer #(
 ) (
     input  logic                                    clk,
     input  logic                                    rst_n,
-    // Pre-registered schedule inputs (1 cycle ahead of rd_en; replicated locally per SLR)
+    // Pre-registered schedule inputs (replicated locally per SLR)
+    input  logic                                    vp_prep_pre,
     input  logic                                    rd_en_pre,
     input  logic [PHASE_W-1:0]                      rd_phase_pre,
     input  logic                                    is_last_pre,
@@ -58,6 +59,12 @@ module horner_reducer #(
   localparam int COL_SLR1_END   = (BASE_LIMBS == 192) ? 130 : ((BASE_LIMBS >= 3) ? (((2 * BASE_LIMBS) + 1) / 3) : BASE_LIMBS);
 
   // Per-SLR local control shift-register pipelines (avoids SLR0->SLR2->SLR0 control bounce).
+  (* equivalent_register_removal = "no" *) logic               vp_prep_slr0_q;
+  (* equivalent_register_removal = "no" *) logic               vp_prep_slr1_q;
+  (* equivalent_register_removal = "no" *) logic               vp_prep_slr2_q;
+  (* equivalent_register_removal = "no" *) logic               vp_dist_slr0_q;
+  (* equivalent_register_removal = "no" *) logic               vp_dist_slr1_q;
+  (* equivalent_register_removal = "no" *) logic               vp_dist_slr2_q;
   (* equivalent_register_removal = "no" *) logic               rd_en_slr0_q;
   (* equivalent_register_removal = "no" *) logic               rd_en_slr1_q;
   (* equivalent_register_removal = "no" *) logic               rd_en_slr2_q;
@@ -100,6 +107,12 @@ module horner_reducer #(
 
   always_ff @(posedge clk) begin
     if (!rst_n || clr_pre) begin
+      vp_prep_slr0_q         <= 1'b0;
+      vp_prep_slr1_q         <= 1'b0;
+      vp_prep_slr2_q         <= 1'b0;
+      vp_dist_slr0_q         <= 1'b0;
+      vp_dist_slr1_q         <= 1'b0;
+      vp_dist_slr2_q         <= 1'b0;
       rd_en_slr0_q           <= 1'b0;
       rd_en_slr1_q           <= 1'b0;
       rd_en_slr2_q           <= 1'b0;
@@ -140,13 +153,19 @@ module horner_reducer #(
       acc_clr_slr1_q         <= 1'b1;
       acc_clr_slr2_q         <= 1'b1;
     end else begin
+      vp_prep_slr0_q  <= vp_prep_pre;
+      vp_prep_slr1_q  <= vp_prep_pre;
+      vp_prep_slr2_q  <= vp_prep_pre;
+      vp_dist_slr0_q  <= vp_prep_slr0_q;
+      vp_dist_slr1_q  <= vp_prep_slr1_q;
+      vp_dist_slr2_q  <= vp_prep_slr2_q;
       rd_en_slr0_q    <= rd_en_pre;
       rd_en_slr1_q    <= rd_en_pre;
       rd_en_slr2_q    <= rd_en_pre;
       rd_phase_slr0_q <= rd_phase_pre;
       rd_phase_slr1_q <= rd_phase_pre;
       rd_phase_slr2_q <= rd_phase_pre;
-      if (rd_en_pre && (rd_phase_pre == '0)) begin
+      if (vp_prep_pre) begin
         is_last_slr0_q <= is_last_pre;
         is_last_slr1_q <= is_last_pre;
         is_last_slr2_q <= is_last_pre;
@@ -190,8 +209,11 @@ module horner_reducer #(
   logic [BASE_LIMBS-1:0][LIMB_BITS-1:0]    a_lo_comb;
   logic [BASE_LIMBS-1:0][LIMB_BITS-1:0]    a_lo_q;
   logic [REDUCE_LIMBS-1:0][LIMB_BITS-1:0]  vp_m;
-  logic [REDUCE_LIMBS-1:0][LIMB_BITS-1:0]  vp_m_q;
-  logic [REDUCE_LIMBS-1:0][LIMB_BITS-1:0]  vp_to_tables;
+  // 2-stage SLR1-hub vp_m pipeline: max 1 SLR hop, 0 logic into URAM288 ADDR pins.
+  (* equivalent_register_removal = "no" *) logic [REDUCE_LIMBS-1:0][LIMB_BITS-1:0] vp_m_slr1_q;
+  (* equivalent_register_removal = "no" *) logic [REDUCE_LIMBS-1:0][LIMB_BITS-1:0] vp_m_slr0_q;
+  (* equivalent_register_removal = "no" *) logic [REDUCE_LIMBS-1:0][LIMB_BITS-1:0] vp_m_slr1_d_q;
+  (* equivalent_register_removal = "no" *) logic [REDUCE_LIMBS-1:0][LIMB_BITS-1:0] vp_m_slr2_q;
   logic [NUM_BANKS-1:0][MOD_BITS-1:0]      port_a_out;
   logic [NUM_BANKS-1:0][MOD_BITS-1:0]      port_b_out;
   logic [BASE_LIMBS-1:0][ACC_COL_W-1:0]    phase_sum;
@@ -234,26 +256,33 @@ module horner_reducer #(
   always_ff @(posedge clk) begin
     for (int j = 0; j < BASE_LIMBS; j = j + 1) begin
       if (j < COL_SLR0_END) begin
-        if (rd_en_slr0_q && (rd_phase_slr0_q == '0)) begin
+        if (vp_prep_slr0_q) begin
           a_lo_q[j] <= a_lo_comb[j];
         end
       end else if (j < COL_SLR1_END) begin
-        if (rd_en_slr1_q && (rd_phase_slr1_q == '0)) begin
+        if (vp_prep_slr1_q) begin
           a_lo_q[j] <= a_lo_comb[j];
         end
       end else begin
-        if (rd_en_slr2_q && (rd_phase_slr2_q == '0)) begin
+        if (vp_prep_slr2_q) begin
           a_lo_q[j] <= a_lo_comb[j];
         end
       end
     end
 
-    if (rd_en_slr1_q && (rd_phase_slr1_q == '0)) begin
-      vp_m_q <= vp_m;
+    if (vp_prep_slr1_q) begin
+      vp_m_slr1_q <= vp_m;
+    end
+    if (vp_dist_slr0_q) begin
+      vp_m_slr0_q <= vp_m_slr1_q;
+    end
+    if (vp_dist_slr1_q) begin
+      vp_m_slr1_d_q <= vp_m_slr1_q;
+    end
+    if (vp_dist_slr2_q) begin
+      vp_m_slr2_q <= vp_m_slr1_q;
     end
   end
-
-  assign vp_to_tables = (rd_phase_slr1_q == '0) ? vp_m : vp_m_q;
 
   reduction_table_bank #(
       .MOD_BITS        (MOD_BITS),
@@ -288,7 +317,9 @@ module horner_reducer #(
       .rd_phase_slr0 (rd_phase_slr0_q),
       .rd_phase_slr1 (rd_phase_slr1_q),
       .rd_phase_slr2 (rd_phase_slr2_q),
-      .vp_limbs    (vp_to_tables),
+      .vp_limbs_slr0 (vp_m_slr0_q),
+      .vp_limbs_slr1 (vp_m_slr1_d_q),
+      .vp_limbs_slr2 (vp_m_slr2_q),
       .port_a_out  (port_a_out),
       .port_b_out  (port_b_out)
   );

@@ -30,9 +30,10 @@ from sw.transport import AwsFpgaPciTransport, MockOclTransport
 class TestRegs(unittest.TestCase):
     def test_build_id_and_clk_cfg_roundtrip(self) -> None:
         for cfg, phases, exp_cyc in [
-            (TINY_128_M4, 1, 24),
-            (SMALL_256_M4, 2, 28),
-            (CSAIL2019_3072_M6, 2, 40),
+            (TINY_128_M4, 1, 33),
+            (SMALL_256_M4, 2, 37),
+            (CSAIL2019_3072_M6, 2, 53),
+            (CSAIL2019_3072_M6, 3, 59),
         ]:
             bid = regs.encode_build_id(cfg, read_phases=phases)
             ccfg = regs.encode_clk_cfg(cfg, read_phases=phases, clk_cfg_id=3)

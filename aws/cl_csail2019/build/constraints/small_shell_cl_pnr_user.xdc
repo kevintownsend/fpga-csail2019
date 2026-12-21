@@ -2,9 +2,9 @@
 # Legal Small Shell child pblock ranges copied verbatim from AWS F2 HDK
 # cl_dram_hbm_dma/build/constraints/small_shell_cl_pnr_user.xdc to avoid HDPR-23
 # overlap with static shell regions, combined with URAM-aligned SLR bit-slice anchoring:
-#   SLR0: URAM slices [0..14] (270), cols [0..67],   tiles [0..10],  state_slr0_q
-#   SLR1: u_ocl_regs, URAM [15..28] (252), cols [68..129], tiles [11..20], state_slr1_q
-#   SLR2: URAM slices [29..42] (252), cols [130..191], tiles [21..47] + u_top_mul, state_slr2_q
+#   SLR0: URAM slices [0..14] (180), cols [0..67],   tiles [0..10],  state_slr0_q
+#   SLR1: u_ocl_regs, URAM [15..28] (168), cols [68..129], tiles [11..20], state_mid_q, state_slr1_q
+#   SLR2: URAM slices [29..42] (168), cols [130..191], tiles [21..47] + u_top_mul, state_slr2_q
 
 ###############################################################################
 # Child Pblock in SLR2
@@ -74,7 +74,7 @@ set_property parent pblock_CL [get_pblocks pblock_CL_SLR0]
 ###############################################################################
 add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -regexp {.*u_ocl_regs$}]
 
-# Exact URAM288 bit-slice anchoring (270 / 252 / 252)
+# Exact URAM288 bit-slice anchoring (180 / 168 / 168 at READ_PHASES=3)
 add_cells_to_pblock [get_pblocks pblock_CL_SLR0] [get_cells -hier -regexp -filter {REF_NAME == URAM288} {.*gen_slice\[([0-9]|1[0-4])\]\.u_slice.*}]
 add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -regexp -filter {REF_NAME == URAM288} {.*gen_slice\[(1[5-9]|2[0-8])\]\.u_slice.*}]
 add_cells_to_pblock [get_pblocks pblock_CL_SLR2] [get_cells -hier -regexp -filter {REF_NAME == URAM288} {.*gen_slice\[(29|3[0-9]|4[0-2])\]\.u_slice.*}]
@@ -86,7 +86,7 @@ add_cells_to_pblock [get_pblocks pblock_CL_SLR2] [get_cells -hier -regexp {.*gen
 
 # Matching per-column registers + per-SLR replicated state_slr*_q banks & control pipelines
 add_cells_to_pblock [get_pblocks pblock_CL_SLR0] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ "FD.*"} {.*((partial_col_q|acc_q|x_lo_q|a_lo_q)_reg(_n_0_)?\[([0-9]|[1-5][0-9]|6[0-7])\]|(hi_limbs_q|lo_limbs_q)_reg(_n_0_)?\[([0-9]|10)\]|_slr0_[qr]_reg).*}]
-add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ "FD.*"} {.*((partial_col_q|acc_q|x_lo_q|a_lo_q)_reg(_n_0_)?\[(6[89]|[7-9][0-9]|1[01][0-9]|12[0-9])\]|(hi_limbs_q|lo_limbs_q)_reg(_n_0_)?\[(1[1-9]|20)\]|_slr1_[qr]_reg).*}]
+add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ "FD.*"} {.*((partial_col_q|acc_q|x_lo_q|a_lo_q)_reg(_n_0_)?\[(6[89]|[7-9][0-9]|1[01][0-9]|12[0-9])\]|(hi_limbs_q|lo_limbs_q)_reg(_n_0_)?\[(1[1-9]|20)\]|_slr1_[qr]_reg|state_mid_q_reg|_slr1_d_q_reg).*}]
 add_cells_to_pblock [get_pblocks pblock_CL_SLR2] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ "FD.*"} {.*((partial_col_q|acc_q|x_lo_q|a_lo_q)_reg(_n_0_)?\[(1[3-8][0-9]|19[0-2])\]|(hi_limbs_q|lo_limbs_q)_reg(_n_0_)?\[(2[1-9]|3[0-4])\]|_slr2_[qr]_reg).*}]
 
 # Balanced squarer tiles anchored at module hierarchy (matches limbs_in_slr0/1/2)

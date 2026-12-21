@@ -5,7 +5,7 @@ Self-checking SystemVerilog simulation environment verifying [`rtl/`](../rtl/REA
 ## Files
 
 - [`tb/tb_csail2019_solver_core.sv`](tb/tb_csail2019_solver_core.sv) — Self-checking testbench verifying:
-  1. $N$-step sequential squaring (every redundant limb checked on every `iter_done_pulse`, plus exact `FOLD_FACTOR * (READ_PHASES + 4) + 4` cycles/iteration latency).
+  1. $N$-step sequential squaring (every redundant limb checked on every `iter_done_pulse`, plus exact `FOLD_FACTOR * (READ_PHASES + 6) + 5` cycles/iteration latency).
   2. Auto-checkpoint pause (`chkpt_interval`), state readback, and `resume` to completion.
   3. Adversarial all-`limb_max` (`17'h1FFFF`) worst-case single-step contraction.
 - [`scripts/run_sim.sh`](scripts/run_sim.sh) — End-to-end vector generation + simulation runner supporting **Verilator** and **Vivado `xsim`**.

@@ -37,7 +37,9 @@ module reduction_table_bank #(
     input  logic [PHASE_W-1:0]                      rd_phase_slr0,
     input  logic [PHASE_W-1:0]                      rd_phase_slr1,
     input  logic [PHASE_W-1:0]                      rd_phase_slr2,
-    input  logic [REDUCE_LIMBS-1:0][LIMB_BITS-1:0]  vp_limbs,
+    input  logic [REDUCE_LIMBS-1:0][LIMB_BITS-1:0]  vp_limbs_slr0,
+    input  logic [REDUCE_LIMBS-1:0][LIMB_BITS-1:0]  vp_limbs_slr1,
+    input  logic [REDUCE_LIMBS-1:0][LIMB_BITS-1:0]  vp_limbs_slr2,
     output logic [NUM_BANKS-1:0][MOD_BITS-1:0]      port_a_out,
     output logic [NUM_BANKS-1:0][MOD_BITS-1:0]      port_b_out
 );
@@ -90,8 +92,10 @@ module reduction_table_bank #(
     end
   endgenerate
 
-  // Flatten per-(u, p) chunk slices into NUM_TABLES zero-padded TABLE_CHUNK_W addresses.
-  logic [NUM_TABLES-1:0][TABLE_CHUNK_W-1:0] tbl_rd_addr;
+  // Flatten per-(u, p) chunk slices per SLR into NUM_TABLES zero-padded TABLE_CHUNK_W addresses.
+  logic [NUM_TABLES-1:0][TABLE_CHUNK_W-1:0] tbl_rd_addr_slr0;
+  logic [NUM_TABLES-1:0][TABLE_CHUNK_W-1:0] tbl_rd_addr_slr1;
+  logic [NUM_TABLES-1:0][TABLE_CHUNK_W-1:0] tbl_rd_addr_slr2;
 
   genvar g_u;
   genvar g_p;
@@ -102,7 +106,9 @@ module reduction_table_bank #(
         localparam int CW      = chunk_width(LIMB_BITS, TABLE_CHUNK_W, g_p);
         localparam int TBL_IDX = (g_u * NUM_CHUNKS) + g_p;
 
-        assign tbl_rd_addr[TBL_IDX] = TABLE_CHUNK_W'(vp_limbs[g_u][COFF +: CW]);
+        assign tbl_rd_addr_slr0[TBL_IDX] = TABLE_CHUNK_W'(vp_limbs_slr0[g_u][COFF +: CW]);
+        assign tbl_rd_addr_slr1[TBL_IDX] = TABLE_CHUNK_W'(vp_limbs_slr1[g_u][COFF +: CW]);
+        assign tbl_rd_addr_slr2[TBL_IDX] = TABLE_CHUNK_W'(vp_limbs_slr2[g_u][COFF +: CW]);
       end
     end
   endgenerate
@@ -115,8 +121,12 @@ module reduction_table_bank #(
     for (g_b = 0; g_b < NUM_BANKS; g_b = g_b + 1) begin : gen_bank
       localparam int BANK_START = g_b * SLOTS_PER_BANK;
 
-      logic [READ_PHASES-1:0][BANK_ADDR_W-1:0] cand_addr_a;
-      logic [READ_PHASES-1:0][BANK_ADDR_W-1:0] cand_addr_b;
+      logic [READ_PHASES-1:0][BANK_ADDR_W-1:0] cand_addr_a_slr0;
+      logic [READ_PHASES-1:0][BANK_ADDR_W-1:0] cand_addr_a_slr1;
+      logic [READ_PHASES-1:0][BANK_ADDR_W-1:0] cand_addr_a_slr2;
+      logic [READ_PHASES-1:0][BANK_ADDR_W-1:0] cand_addr_b_slr0;
+      logic [READ_PHASES-1:0][BANK_ADDR_W-1:0] cand_addr_b_slr1;
+      logic [READ_PHASES-1:0][BANK_ADDR_W-1:0] cand_addr_b_slr2;
       logic                                    wr_bank_en;
       logic [BANK_ADDR_W-1:0]                  wr_bank_addr;
 
@@ -127,15 +137,23 @@ module reduction_table_bank #(
         localparam int TBL_B  = BANK_START + SLOT_B;
 
         if (TBL_A < NUM_TABLES) begin : gen_pa_hit
-          assign cand_addr_a[g_ph] = {SLOT_W'(SLOT_A), tbl_rd_addr[TBL_A]};
+          assign cand_addr_a_slr0[g_ph] = {SLOT_W'(SLOT_A), tbl_rd_addr_slr0[TBL_A]};
+          assign cand_addr_a_slr1[g_ph] = {SLOT_W'(SLOT_A), tbl_rd_addr_slr1[TBL_A]};
+          assign cand_addr_a_slr2[g_ph] = {SLOT_W'(SLOT_A), tbl_rd_addr_slr2[TBL_A]};
         end else begin : gen_pa_zero
-          assign cand_addr_a[g_ph] = '0;
+          assign cand_addr_a_slr0[g_ph] = '0;
+          assign cand_addr_a_slr1[g_ph] = '0;
+          assign cand_addr_a_slr2[g_ph] = '0;
         end
 
         if (TBL_B < NUM_TABLES) begin : gen_pb_hit
-          assign cand_addr_b[g_ph] = {SLOT_W'(SLOT_B), tbl_rd_addr[TBL_B]};
+          assign cand_addr_b_slr0[g_ph] = {SLOT_W'(SLOT_B), tbl_rd_addr_slr0[TBL_B]};
+          assign cand_addr_b_slr1[g_ph] = {SLOT_W'(SLOT_B), tbl_rd_addr_slr1[TBL_B]};
+          assign cand_addr_b_slr2[g_ph] = {SLOT_W'(SLOT_B), tbl_rd_addr_slr2[TBL_B]};
         end else begin : gen_pb_zero
-          assign cand_addr_b[g_ph] = '0;
+          assign cand_addr_b_slr0[g_ph] = '0;
+          assign cand_addr_b_slr1[g_ph] = '0;
+          assign cand_addr_b_slr2[g_ph] = '0;
         end
       end
 
@@ -163,9 +181,10 @@ module reduction_table_bank #(
         logic [BANK_ADDR_W-1:0] rd_addr_b_rom;
         logic                   _unused_slr_rom;
 
-        assign _unused_slr_rom = &{1'b0, rd_en_slr0, rd_en_slr2, oreg_en_slr0, oreg_en_slr2, rd_phase_slr0, rd_phase_slr2};
-        assign rd_addr_a_rom   = cand_addr_a[rd_phase_slr1];
-        assign rd_addr_b_rom   = cand_addr_b[rd_phase_slr1];
+        assign _unused_slr_rom = &{1'b0, rd_en_slr0, rd_en_slr2, oreg_en_slr0, oreg_en_slr2,
+                                   rd_phase_slr0, rd_phase_slr2, vp_limbs_slr0, vp_limbs_slr2};
+        assign rd_addr_a_rom   = cand_addr_a_slr1[rd_phase_slr1];
+        assign rd_addr_b_rom   = cand_addr_b_slr1[rd_phase_slr1];
 
         initial begin
           logic [MOD_BITS-1:0] slot_tmp [0:SLOT_DEPTH-1];
@@ -219,12 +238,12 @@ module reduction_table_bank #(
         logic [BANK_ADDR_W-1:0] addra_bank_slr1;
         logic [BANK_ADDR_W-1:0] addra_bank_slr2;
 
-        assign rd_addr_a_slr0  = cand_addr_a[rd_phase_slr0];
-        assign rd_addr_a_slr1  = cand_addr_a[rd_phase_slr1];
-        assign rd_addr_a_slr2  = cand_addr_a[rd_phase_slr2];
-        assign rd_addr_b_slr0  = cand_addr_b[rd_phase_slr0];
-        assign rd_addr_b_slr1  = cand_addr_b[rd_phase_slr1];
-        assign rd_addr_b_slr2  = cand_addr_b[rd_phase_slr2];
+        assign rd_addr_a_slr0  = cand_addr_a_slr0[rd_phase_slr0];
+        assign rd_addr_a_slr1  = cand_addr_a_slr1[rd_phase_slr1];
+        assign rd_addr_a_slr2  = cand_addr_a_slr2[rd_phase_slr2];
+        assign rd_addr_b_slr0  = cand_addr_b_slr0[rd_phase_slr0];
+        assign rd_addr_b_slr1  = cand_addr_b_slr1[rd_phase_slr1];
+        assign rd_addr_b_slr2  = cand_addr_b_slr2[rd_phase_slr2];
 
         assign ena_bank_slr0   = wr_bank_en || rd_en_slr0;
         assign ena_bank_slr1   = wr_bank_en || rd_en_slr1;
