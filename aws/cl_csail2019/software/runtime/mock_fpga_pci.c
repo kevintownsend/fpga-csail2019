@@ -13,7 +13,7 @@
 #define MOCK_NUM_LIMBS       9U
 #define MOCK_READ_PHASES     1U
 #define MOCK_TABLE_CHUNK_W   8U
-#define MOCK_CYC_PER_ITER    33U
+#define MOCK_CYC_PER_ITER    40U
 #define MOCK_WORDS_PER_ENTRY ((MOCK_MOD_BITS + 31U) / 32U)
 
 typedef struct {

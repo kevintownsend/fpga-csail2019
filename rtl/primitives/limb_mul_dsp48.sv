@@ -2,14 +2,16 @@
 // Unsigned redundant-limb multiplier targeting a single AMD DSP48E2 (27x18 signed).
 // Computes prod = (dbl ? 2 : 1) * a * b by shifting operand a by 1 bit when dbl=1.
 module limb_mul_dsp48 #(
-    parameter int LIMB_BITS  = 17,
-    parameter bit REGISTERED = 1'b0,
-    parameter int PROD_W     = (2 * LIMB_BITS) + 1
+    parameter int LIMB_BITS   = 17,
+    parameter bit REGISTERED  = 1'b0,
+    parameter int PROD_W      = (2 * LIMB_BITS) + 1,
+    parameter bit PRESCALED_A = 1'b0,
+    parameter int A_W         = PRESCALED_A ? (LIMB_BITS + 1) : LIMB_BITS
 ) (
     input  logic                 clk,
     input  logic                 rst_n,
     input  logic                 en,
-    input  logic [LIMB_BITS-1:0] a,
+    input  logic [A_W-1:0]       a,
     input  logic [LIMB_BITS-1:0] b,
     input  logic                 dbl,
     output logic [PROD_W-1:0]    prod
@@ -18,7 +20,15 @@ module limb_mul_dsp48 #(
   // Use 18-bit unsigned left factor (<= 26-bit unsigned range of DSP48E2 A port)
   // and 17-bit unsigned right factor (fits 18-bit signed DSP48E2 B port with MSB=0).
   logic [LIMB_BITS:0] a_scaled;
-  assign a_scaled = dbl ? {a, 1'b0} : {1'b0, a};
+  generate
+    if (PRESCALED_A) begin : gen_prescaled
+      logic _unused_dbl;
+      assign _unused_dbl = &{1'b0, dbl};
+      assign a_scaled    = a;
+    end else begin : gen_dyn_scale
+      assign a_scaled = dbl ? {a, 1'b0} : {1'b0, a};
+    end
+  endgenerate
 
   generate
     if (REGISTERED) begin : gen_reg
