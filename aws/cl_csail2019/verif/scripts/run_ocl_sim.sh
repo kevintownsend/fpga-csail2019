@@ -138,6 +138,8 @@ if [[ "${SIM}" == "verilator" ]]; then
       "+incdir+${DESIGN_DIR}" "+incdir+${STUB_DIR}" \
       --top-module cl_csail2019 \
       "${CORE_RTL[@]}" \
+      "${DESIGN_DIR}/axi_lite_cdc_bridge.sv" \
+      "${DESIGN_DIR}/cl_core_clk_gen.sv" \
       "${DESIGN_DIR}/cl_csail2019.sv"
   fi
 
@@ -161,6 +163,8 @@ elif [[ "${SIM}" == "xsim" ]]; then
       -d CSAIL_MEM_DIR="\"${MEM_DIR}\"" \
       -i "${DESIGN_DIR}" -i "${STUB_DIR}" \
       "${CORE_RTL[@]}" \
+      "${DESIGN_DIR}/axi_lite_cdc_bridge.sv" \
+      "${DESIGN_DIR}/cl_core_clk_gen.sv" \
       "${DESIGN_DIR}/cl_csail2019.sv"
     xelab --debug off --top cl_csail2019 -snapshot cl_lint_snap
   fi

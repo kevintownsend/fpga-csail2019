@@ -39,8 +39,22 @@
 `define CSAIL_MEM_DIR "."
 `endif
 
+// Self-locking CL MMCM deriving clk_core (default 200.0 MHz: 100 * 12 / 6) from
+// AWS F2 Shell's fixed 100 MHz clk_hbm_ref, with AXI4-Lite async CDC on OCL BAR0.
+`ifndef CSAIL_USE_CORE_MMCM
+`define CSAIL_USE_CORE_MMCM 1
+`endif
+
+`ifndef CSAIL_CORE_MMCM_MULT
+`define CSAIL_CORE_MMCM_MULT 12.000
+`endif
+
+`ifndef CSAIL_CORE_MMCM_DIV
+`define CSAIL_CORE_MMCM_DIV 6.000
+`endif
+
 `ifndef CSAIL_CLK_CFG_ID
-`define CSAIL_CLK_CFG_ID 4'd0
+`define CSAIL_CLK_CFG_ID ((`CSAIL_USE_CORE_MMCM != 0) ? 4'd1 : 4'd0)
 `endif
 
 `endif // CL_CSAIL2019_DEFINES_VH

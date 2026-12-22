@@ -101,6 +101,16 @@ static inline void csail2019_decode_build_info(
     out->clk_cfg_id     = (uint8_t)(clk_cfg & 0x0FU);
 }
 
+static inline double csail2019_clk_freq_mhz(uint8_t clk_cfg_id) {
+    switch (clk_cfg_id) {
+        case 0U: return 250.0;
+        case 1U: return 200.0;
+        case 2U: return 187.5;
+        case 3U: return 125.0;
+        default: return 250.0;
+    }
+}
+
 static inline void csail2019_decode_status(uint32_t raw, csail2019_status_t *out) {
     out->raw           = raw;
     out->state         = (csail2019_state_t)(raw & CSAIL_STATUS_STATE_MASK);

@@ -21,13 +21,14 @@ static const char *state_name(csail2019_state_t st) {
 
 static void print_info(const csail2019_dev_t *dev) {
     const csail2019_build_info_t *b = &dev->info;
+    double freq_mhz = csail2019_clk_freq_mhz(b->clk_cfg_id);
     printf("CSAIL2019 FPGA Slot %d:\n", dev->slot_id);
     printf("  BUILD_ID  : 0x%08X (magic=0x%02X ver=%u M=%u num_limbs=%u phases=%u chunk_w=%u)\n",
            b->raw_build_id, b->magic, b->version, b->fold_factor, b->num_limbs,
            b->read_phases, b->table_chunk_w);
-    printf("  CLK_CFG   : 0x%08X (mod_bits=%u cyc_per_iter=%u limb_w=%u r=%u clk_id=%u)\n",
+    printf("  CLK_CFG   : 0x%08X (mod_bits=%u cyc_per_iter=%u limb_w=%u r=%u clk_cfg_id=%u %.1fMHz)\n",
            b->raw_clk_cfg, b->mod_bits, b->cyc_per_iter, b->limb_w, b->redundant_bits,
-           b->clk_cfg_id);
+           b->clk_cfg_id, freq_mhz);
 }
 
 static int run_selftest(csail2019_dev_t *dev) {

@@ -18,6 +18,8 @@ read_verilog -sv [list \
   ${src_post_enc_dir}/csail2019_solver_core.sv \
   ${src_post_enc_dir}/csail2019_ocl_regs.sv \
   ${src_post_enc_dir}/csail2019_ocl_top.sv \
+  ${src_post_enc_dir}/axi_lite_cdc_bridge.sv \
+  ${src_post_enc_dir}/cl_core_clk_gen.sv \
   ${src_post_enc_dir}/cl_csail2019.sv \
 ]
 
@@ -43,9 +45,10 @@ synth_design -mode out_of_context \
              -part ${DEVICE_TYPE} \
              -keep_equivalent_registers
 
-# NOTE: cl_csail2019 runs on clk_main_a0 (250 MHz) without AWS_CLK_GEN.
-# If enabling a custom clk_core clock recipe (>250 MHz), add AWS_CLK_GEN XCI
-# here and pass --aws_clk_gen / --clock_recipe_* to aws_build_dcp_from_cl.py.
+# NOTE: By default (CSAIL_USE_CORE_MMCM=1), cl_core_clk_gen instantiates an
+# MMCME4_ADV driven by the shell's fixed 100 MHz clk_hbm_ref to generate a
+# self-locking 200.0 MHz clk_core, bridged from clk_main_a0 (250 MHz) OCL BAR0
+# via axi_lite_cdc_bridge. No AWS_CLK_GEN XCI or runtime fpga_clkgen init is needed.
 
 # Common AWS F2 HDK footer
 source ${HDK_SHELL_DIR}/build/scripts/synth_cl_footer.tcl

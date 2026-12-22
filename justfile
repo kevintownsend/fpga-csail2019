@@ -4,8 +4,8 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 aws_fpga_dir := env_var_or_default("AWS_FPGA_REPO_DIR", env_var("HOME") + "/aws-fpga")
 mode := "small_shell"
 flow := "BuildAll"
-place := "SSI_SpreadLogic_high"
-phy_opt := "AggressiveExplore"
+place := "SSI_SpreadSLLs"
+phy_opt := "Explore"
 route := "Explore"
 slot := "0"
 
@@ -188,6 +188,8 @@ lint:
       "${CORE_RTL[@]}"
       aws/cl_csail2019/design/csail2019_ocl_regs.sv
       aws/cl_csail2019/design/csail2019_ocl_top.sv
+      aws/cl_csail2019/design/axi_lite_cdc_bridge.sv
+      aws/cl_csail2019/design/cl_core_clk_gen.sv
       aws/cl_csail2019/design/cl_csail2019.sv
     )
     verilator --lint-only -Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM \
@@ -195,16 +197,19 @@ lint:
       --top-module csail2019_solver_core \
       "${CORE_RTL[@]}"
     for rom_mode in 0 1; do
-      verilator --lint-only -Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL \
-        -DCSAIL_MOD_BITS=128 -DCSAIL_FOLD_FACTOR=4 -DCSAIL_TABLE_CHUNK_W=8 \
-        -DCSAIL_READ_PHASES=1 -DCSAIL_TABLE_ROM_MODE="${rom_mode}" \
-        +incdir+aws/cl_csail2019/design +incdir+aws/cl_csail2019/verif/stubs \
-        --top-module cl_csail2019 \
-        "${CL_RTL[@]}"
+      for use_mmcm in 0 1; do
+        verilator --lint-only -Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL \
+          -DCSAIL_MOD_BITS=128 -DCSAIL_FOLD_FACTOR=4 -DCSAIL_TABLE_CHUNK_W=8 \
+          -DCSAIL_READ_PHASES=1 -DCSAIL_TABLE_ROM_MODE="${rom_mode}" \
+          -DCSAIL_USE_CORE_MMCM="${use_mmcm}" \
+          +incdir+aws/cl_csail2019/design +incdir+aws/cl_csail2019/verif/stubs \
+          --top-module cl_csail2019 \
+          "${CL_RTL[@]}"
+      done
     done
     verilator --lint-only -Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL \
       -DCSAIL_MOD_BITS=3072 -DCSAIL_FOLD_FACTOR=6 -DCSAIL_TABLE_CHUNK_W=9 \
-      -DCSAIL_READ_PHASES=4 -DCSAIL_TABLE_ROM_MODE=0 \
+      -DCSAIL_READ_PHASES=4 -DCSAIL_TABLE_ROM_MODE=0 -DCSAIL_USE_CORE_MMCM=1 \
       +incdir+aws/cl_csail2019/design +incdir+aws/cl_csail2019/verif/stubs \
       --top-module cl_csail2019 \
       "${CL_RTL[@]}"
@@ -225,6 +230,46 @@ sim-core sim="verilator" preset="tiny128" rom_mode="0" read_phases="1":
 # Run AXI4-Lite OCL wrapper simulation + cl_csail2019.sv lint
 sim-ocl sim="verilator" preset="tiny128" rom_mode="0" read_phases="1":
     ./aws/cl_csail2019/verif/scripts/run_ocl_sim.sh --sim "{{sim}}" --preset "{{preset}}" --rom-mode "{{rom_mode}}" --read-phases "{{read_phases}}" --lint-cl
+
+# Run async AXI4-Lite CDC bridge simulation (250 MHz s_clk <-> 200 MHz m_clk)
+sim-cdc sim="verilator":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    WORK_DIR="work/cdc_sim_{{sim}}"
+    mkdir -p "${WORK_DIR}"
+    FILES=(
+      rtl/include/csail2019_pkg.sv
+      rtl/primitives/limb_mul_dsp48.sv
+      rtl/primitives/col_compressor.sv
+      rtl/primitives/tdp_ram_slice.sv
+      rtl/primitives/reduction_table_bank.sv
+      rtl/core/squarer_slice.sv
+      rtl/core/horner_reducer.sv
+      rtl/core/csail2019_solver_core.sv
+      aws/cl_csail2019/design/csail2019_ocl_regs.sv
+      aws/cl_csail2019/design/csail2019_ocl_top.sv
+      aws/cl_csail2019/design/axi_lite_cdc_bridge.sv
+      aws/cl_csail2019/verif/tb/tb_axi_lite_cdc_bridge.sv
+    )
+    if [[ "{{sim}}" == "verilator" ]]; then
+      verilator --binary --timing -Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL \
+        --top-module tb_axi_lite_cdc_bridge \
+        --Mdir "${WORK_DIR}/obj_dir" \
+        -o sim_bin \
+        "${FILES[@]}"
+      "${WORK_DIR}/obj_dir/sim_bin"
+    elif [[ "{{sim}}" == "xsim" ]]; then
+      cd "${WORK_DIR}"
+      ABS_FILES=()
+      for f in "${FILES[@]}"; do ABS_FILES+=("${OLDPWD}/${f}"); done
+      xvlog --sv "${ABS_FILES[@]}"
+      xelab --debug off --top tb_axi_lite_cdc_bridge -snapshot tb_cdc_snap
+      xsim tb_cdc_snap -runall | tee xsim.log
+      grep -q "\[TB\] ALL CDC TESTS PASSED" xsim.log
+    else
+      echo "Unknown simulator: {{sim}} (use verilator or xsim)" >&2
+      exit 1
+    fi
 
 # Run Vivado OOC synthesis/P&R on XCVU47P
 ooc-synth top="csail2019_ocl_top" preset="small256" clk_period="4.0" read_phases="1" extra_args="--do-impl --use-f2-xdc":

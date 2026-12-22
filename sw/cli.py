@@ -82,7 +82,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
         info = drv.info
         st = drv.status()
         curr_iter = drv.read_curr_iter()
-        est_rate = 250_000_000.0 / max(1, info.cyc_per_iter)
+        freq_mhz = regs.clk_freq_mhz(info.clk_cfg_id)
+        est_rate = (freq_mhz * 1_000_000.0) / max(1, info.cyc_per_iter)
         print(
             f"BUILD_ID=0x{info.raw_build_id:08X} (M={info.fold_factor}, "
             f"num_limbs={info.num_limbs}, phases={info.read_phases}, chunk_w={info.table_chunk_w})"
@@ -90,7 +91,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
         print(
             f"CLK_CFG =0x{info.raw_clk_cfg:08X} (mod_bits={info.mod_bits}, "
             f"cyc_per_iter={info.cyc_per_iter}, limb_w={info.limb_w}, r={info.redundant_bits}, "
-            f"est@{250}MHz={est_rate / 1e6:.2f} M sq/s)"
+            f"clk_cfg_id={info.clk_cfg_id}, est@{freq_mhz:g}MHz={est_rate / 1e6:.2f} M sq/s)"
         )
         print(
             f"STATUS  =0x{st.raw:08X} (state={st.state.name}, tables_loaded={st.tables_loaded}, "

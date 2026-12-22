@@ -52,6 +52,13 @@ class TestRegs(unittest.TestCase):
             roundtrip_cfg = info.to_solver_config(name=cfg.name)
             self.assertEqual(roundtrip_cfg, cfg)
 
+    def test_clk_freq_mhz(self) -> None:
+        self.assertEqual(regs.clk_freq_mhz(0), 250.0)
+        self.assertEqual(regs.clk_freq_mhz(1), 200.0)
+        self.assertEqual(regs.clk_freq_mhz(2), 187.5)
+        self.assertEqual(regs.clk_freq_mhz(3), 125.0)
+        self.assertEqual(regs.clk_freq_mhz(15), 250.0)
+
     def test_decode_rejects_bad_magic_or_version(self) -> None:
         bid = regs.encode_build_id(TINY_128_M4, read_phases=1)
         ccfg = regs.encode_clk_cfg(TINY_128_M4, read_phases=1)

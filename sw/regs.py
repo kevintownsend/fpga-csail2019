@@ -10,6 +10,19 @@ from model.params import SolverConfig
 BUILD_MAGIC = 0xC5
 REGMAP_VERSION = 0x1
 
+# Core clock frequencies (MHz) indexed by CLK_CFG[3:0] (CLK_CFG_ID)
+CLK_CFG_FREQ_MHZ: dict[int, float] = {
+    0: 250.0,
+    1: 200.0,
+    2: 187.5,
+    3: 125.0,
+}
+
+
+def clk_freq_mhz(clk_cfg_id: int) -> float:
+    """Return nominal core clock frequency in MHz for a CLK_CFG_ID value."""
+    return CLK_CFG_FREQ_MHZ.get(clk_cfg_id, 250.0)
+
 # Byte offsets inside AppPF BAR0 (OCL AXI4-Lite slave)
 REG_CTRL = 0x0000
 REG_STATUS = 0x0004

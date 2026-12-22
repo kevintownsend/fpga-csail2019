@@ -72,7 +72,7 @@ set_property parent pblock_CL [get_pblocks pblock_CL_SLR0]
 # Using hierarchical module anchors (u_col_sum, u_lo_sum, u_hi_sum, u_mul)
 # avoids splitting merged leaf LUT/CARRY8 cones across SLR boundaries.
 ###############################################################################
-add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -regexp {.*u_ocl_regs$}]
+add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -regexp {.*(u_ocl_regs|u_ocl_cdc)$}]
 
 # Exact URAM288 bit-slice anchoring (126 / 126 / 135 at READ_PHASES=4; 144-bit / 9-limb aligned)
 add_cells_to_pblock [get_pblocks pblock_CL_SLR0] [get_cells -hier -regexp -filter {REF_NAME == URAM288} {.*gen_slice\[([0-9]|1[0-3])\]\.u_slice.*}]
@@ -83,6 +83,11 @@ add_cells_to_pblock [get_pblocks pblock_CL_SLR2] [get_cells -hier -regexp -filte
 add_cells_to_pblock [get_pblocks pblock_CL_SLR0] [get_cells -hier -regexp {.*gen_col\[([0-9]|[1-5][0-9]|6[0-2])\]\.u_col_sum$}]
 add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -regexp {.*gen_col\[(6[3-9]|[7-9][0-9]|1[01][0-9]|12[0-5])\]\.u_col_sum$}]
 add_cells_to_pblock [get_pblocks pblock_CL_SLR2] [get_cells -hier -regexp {.*gen_col\[(12[6-9]|1[3-8][0-9]|19[01])\]\.u_col_sum$}]
+
+# Companion leaf CARRY8 anchors prevent Vivado from splitting lifted carry chains across pblocks
+add_cells_to_pblock [get_pblocks pblock_CL_SLR0] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME == CARRY8} {.*gen_col\[([0-9]|[1-5][0-9]|6[0-2])\]\.u_col_sum/.*}]
+add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME == CARRY8} {.*gen_col\[(6[3-9]|[7-9][0-9]|1[01][0-9]|12[0-5])\]\.u_col_sum/.*}]
+add_cells_to_pblock [get_pblocks pblock_CL_SLR2] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME == CARRY8} {.*gen_col\[(12[6-9]|1[3-8][0-9]|19[01])\]\.u_col_sum/.*}]
 
 # Matching per-column registers + per-SLR replicated state_slr*_q banks, write stages & control pipelines
 # Leading '/' anchors standalone register names so m_q_reg never matches grp_sum_q_reg.
