@@ -2,6 +2,8 @@
 // Shared Horner lookup table bank packed into True Dual-Port (TDP) memory banks.
 // Packs SLOTS_PER_BANK = 2 * READ_PHASES tables into each single-clock TDP bank.
 // Latency: 2 cycles (rd_en -> internal array register, oreg_en -> output register).
+// Runtime write path is pipelined per SLR (Stage W1 command FFs + slice-aligned wr_stage_slr*_q
+// + Stage W2 pre-decoded bank commit enables/addresses) to eliminate cross-SLR write routing.
 module reduction_table_bank #(
     parameter int    MOD_BITS        = 3072,
     parameter int    LIMB_BITS       = 17,
@@ -20,23 +22,25 @@ module reduction_table_bank #(
     parameter int    WORD_IDX_W      = csail2019_pkg::clog2_safe(WORDS_PER_ENTRY)
 ) (
     input  logic                                    clk,
-    input  logic                                    rst_n,
+    input  logic                                    rst_n_slr0,
+    input  logic                                    rst_n_slr1,
+    input  logic                                    rst_n_slr2,
     // Runtime write port (active when TABLE_ROM_MODE == 0)
     input  logic                                    wr_en,
     input  logic [TBL_SEL_W-1:0]                    wr_sel,
     input  logic [ADDR_W-1:0]                       wr_addr,
     input  logic [WORD_IDX_W-1:0]                   wr_word_idx,
     input  logic [31:0]                             wr_data,
-    // Multi-phase 2-cycle synchronous TDP read port (per-SLR replicated control)
-    input  logic                                    rd_en_slr0,
-    input  logic                                    rd_en_slr1,
-    input  logic                                    rd_en_slr2,
-    input  logic                                    oreg_en_slr0,
-    input  logic                                    oreg_en_slr1,
-    input  logic                                    oreg_en_slr2,
-    input  logic [PHASE_W-1:0]                      rd_phase_slr0,
-    input  logic [PHASE_W-1:0]                      rd_phase_slr1,
-    input  logic [PHASE_W-1:0]                      rd_phase_slr2,
+    // Multi-phase 2-cycle synchronous TDP read port (per-bank per-SLR replicated control)
+    input  logic [NUM_BANKS-1:0]                    rd_en_slr0,
+    input  logic [NUM_BANKS-1:0]                    rd_en_slr1,
+    input  logic [NUM_BANKS-1:0]                    rd_en_slr2,
+    input  logic [NUM_BANKS-1:0]                    oreg_en_slr0,
+    input  logic [NUM_BANKS-1:0]                    oreg_en_slr1,
+    input  logic [NUM_BANKS-1:0]                    oreg_en_slr2,
+    input  logic [NUM_BANKS-1:0][PHASE_W-1:0]       rd_phase_slr0,
+    input  logic [NUM_BANKS-1:0][PHASE_W-1:0]       rd_phase_slr1,
+    input  logic [NUM_BANKS-1:0][PHASE_W-1:0]       rd_phase_slr2,
     input  logic [REDUCE_LIMBS-1:0][LIMB_BITS-1:0]  vp_limbs_slr0,
     input  logic [REDUCE_LIMBS-1:0][LIMB_BITS-1:0]  vp_limbs_slr1,
     input  logic [REDUCE_LIMBS-1:0][LIMB_BITS-1:0]  vp_limbs_slr2,
@@ -51,44 +55,185 @@ module reduction_table_bank #(
   localparam int BANK_DEPTH     = SLOTS_PER_BANK * SLOT_DEPTH;
   localparam int SLOT_W         = clog2_safe(SLOTS_PER_BANK);
   localparam int BANK_ADDR_W    = SLOT_W + TABLE_CHUNK_W;
-  localparam int STAGE_BITS     = WORDS_PER_ENTRY * 32;
   localparam int NUM_SLICES     = (MOD_BITS + 71) / 72;
-  localparam int SLICE_SLR0_END = (NUM_SLICES == 43) ? 15 : ((NUM_SLICES >= 3) ? ((NUM_SLICES + 2) / 3) : 1);
-  localparam int SLICE_SLR1_END = (NUM_SLICES == 43) ? 29 : ((NUM_SLICES >= 3) ? (((2 * NUM_SLICES) + 1) / 3) : NUM_SLICES);
+  localparam int SLICE_SLR0_END = (NUM_SLICES == 43) ? 14 : ((NUM_SLICES >= 3) ? ((NUM_SLICES + 2) / 3) : 1);
+  localparam int SLICE_SLR1_END = (NUM_SLICES == 43) ? 28 : ((NUM_SLICES >= 3) ? (((2 * NUM_SLICES) + 1) / 3) : NUM_SLICES);
+  localparam int SLR0_LO        = 0;
+  localparam int SLR0_HI        = ((SLICE_SLR0_END * 72) < MOD_BITS) ? (SLICE_SLR0_END * 72) : MOD_BITS;
+  localparam int SLR1_LO        = SLR0_HI;
+  localparam int SLR1_HI        = ((SLICE_SLR1_END * 72) < MOD_BITS) ? (SLICE_SLR1_END * 72) : MOD_BITS;
+  localparam int SLR2_LO        = SLR1_HI;
+  localparam int SLR2_HI        = MOD_BITS;
   localparam bit USE_ULTRA      = (MOD_BITS >= 1024);
 
-  logic [STAGE_BITS-1:0] wr_stage_q;
-  logic [STAGE_BITS-1:0] wr_stage_next;
-  logic                  commit_en;
-  logic [MOD_BITS-1:0]   commit_data;
+  logic [MOD_BITS-1:0]                 commit_data;
+  logic [NUM_BANKS-1:0]                commit_bank_en_slr0_q;
+  logic [NUM_BANKS-1:0]                commit_bank_en_slr1_q;
+  logic [NUM_BANKS-1:0]                commit_bank_en_slr2_q;
+  logic [BANK_ADDR_W-1:0]              commit_bank_addr_slr0_q;
+  logic [BANK_ADDR_W-1:0]              commit_bank_addr_slr1_q;
+  logic [BANK_ADDR_W-1:0]              commit_bank_addr_slr2_q;
 
   generate
     if (!TABLE_ROM_MODE) begin : gen_wr_stage
-      always_comb begin
-        wr_stage_next = wr_stage_q;
-        for (int w_i = 0; w_i < WORDS_PER_ENTRY; w_i = w_i + 1) begin
-          if (wr_word_idx == WORD_IDX_W'(w_i)) begin
-            wr_stage_next[w_i * 32 +: 32] = wr_data;
-          end
+      // Stage W1: Per-SLR write command registers (resetless payload, local rst_n on wr_en).
+      (* equivalent_register_removal = "no" *) logic                  wr_en_slr0_q;
+      (* equivalent_register_removal = "no" *) logic                  wr_en_slr1_q;
+      (* equivalent_register_removal = "no" *) logic                  wr_en_slr2_q;
+      (* equivalent_register_removal = "no" *) logic [TBL_SEL_W-1:0]  wr_sel_slr0_q;
+      (* equivalent_register_removal = "no" *) logic [TBL_SEL_W-1:0]  wr_sel_slr1_q;
+      (* equivalent_register_removal = "no" *) logic [TBL_SEL_W-1:0]  wr_sel_slr2_q;
+      (* equivalent_register_removal = "no" *) logic [ADDR_W-1:0]     wr_addr_slr0_q;
+      (* equivalent_register_removal = "no" *) logic [ADDR_W-1:0]     wr_addr_slr1_q;
+      (* equivalent_register_removal = "no" *) logic [ADDR_W-1:0]     wr_addr_slr2_q;
+      (* equivalent_register_removal = "no" *) logic [WORD_IDX_W-1:0] wr_word_idx_slr0_q;
+      (* equivalent_register_removal = "no" *) logic [WORD_IDX_W-1:0] wr_word_idx_slr1_q;
+      (* equivalent_register_removal = "no" *) logic [WORD_IDX_W-1:0] wr_word_idx_slr2_q;
+      (* equivalent_register_removal = "no" *) logic [31:0]           wr_data_slr0_q;
+      (* equivalent_register_removal = "no" *) logic [31:0]           wr_data_slr1_q;
+      (* equivalent_register_removal = "no" *) logic [31:0]           wr_data_slr2_q;
+
+      always_ff @(posedge clk) begin
+        if (!rst_n_slr0) begin
+          wr_en_slr0_q <= 1'b0;
+        end else begin
+          wr_en_slr0_q <= wr_en;
         end
-        commit_en   = wr_en && (wr_word_idx == WORD_IDX_W'(WORDS_PER_ENTRY - 1));
-        commit_data = wr_stage_next[MOD_BITS-1:0];
+        wr_sel_slr0_q      <= wr_sel;
+        wr_addr_slr0_q     <= wr_addr;
+        wr_word_idx_slr0_q <= wr_word_idx;
+        wr_data_slr0_q     <= wr_data;
       end
 
       always_ff @(posedge clk) begin
-        if (!rst_n) begin
-          wr_stage_q <= '0;
-        end else if (wr_en) begin
-          wr_stage_q <= wr_stage_next;
+        if (!rst_n_slr1) begin
+          wr_en_slr1_q <= 1'b0;
+        end else begin
+          wr_en_slr1_q <= wr_en;
+        end
+        wr_sel_slr1_q      <= wr_sel;
+        wr_addr_slr1_q     <= wr_addr;
+        wr_word_idx_slr1_q <= wr_word_idx;
+        wr_data_slr1_q     <= wr_data;
+      end
+
+      always_ff @(posedge clk) begin
+        if (!rst_n_slr2) begin
+          wr_en_slr2_q <= 1'b0;
+        end else begin
+          wr_en_slr2_q <= wr_en;
+        end
+        wr_sel_slr2_q      <= wr_sel;
+        wr_addr_slr2_q     <= wr_addr;
+        wr_word_idx_slr2_q <= wr_word_idx;
+        wr_data_slr2_q     <= wr_data;
+      end
+
+      // Slice-aligned per-SLR staging registers (resetless, per-word CE <= 32 FFs, 0 cross-SLR DIN_A).
+      if (SLR0_HI > SLR0_LO) begin : gen_stage_slr0
+        logic [(SLR0_HI-SLR0_LO)-1:0] wr_stage_slr0_q;
+        always_ff @(posedge clk) begin
+          for (int b = 0; b < (SLR0_HI - SLR0_LO); b = b + 1) begin
+            if (wr_en_slr0_q && (wr_word_idx_slr0_q == WORD_IDX_W'((SLR0_LO + b) / 32))) begin
+              wr_stage_slr0_q[b] <= wr_data_slr0_q[(SLR0_LO + b) % 32];
+            end
+          end
+        end
+        assign commit_data[SLR0_HI-1:SLR0_LO] = wr_stage_slr0_q;
+      end
+
+      if (SLR1_HI > SLR1_LO) begin : gen_stage_slr1
+        logic [(SLR1_HI-SLR1_LO)-1:0] wr_stage_slr1_q;
+        always_ff @(posedge clk) begin
+          for (int b = 0; b < (SLR1_HI - SLR1_LO); b = b + 1) begin
+            if (wr_en_slr1_q && (wr_word_idx_slr1_q == WORD_IDX_W'((SLR1_LO + b) / 32))) begin
+              wr_stage_slr1_q[b] <= wr_data_slr1_q[(SLR1_LO + b) % 32];
+            end
+          end
+        end
+        assign commit_data[SLR1_HI-1:SLR1_LO] = wr_stage_slr1_q;
+      end
+
+      if (SLR2_HI > SLR2_LO) begin : gen_stage_slr2
+        logic [(SLR2_HI-SLR2_LO)-1:0] wr_stage_slr2_q;
+        always_ff @(posedge clk) begin
+          for (int b = 0; b < (SLR2_HI - SLR2_LO); b = b + 1) begin
+            if (wr_en_slr2_q && (wr_word_idx_slr2_q == WORD_IDX_W'((SLR2_LO + b) / 32))) begin
+              wr_stage_slr2_q[b] <= wr_data_slr2_q[(SLR2_LO + b) % 32];
+            end
+          end
+        end
+        assign commit_data[SLR2_HI-1:SLR2_LO] = wr_stage_slr2_q;
+      end
+
+      // Stage W2: Per-SLR pre-decoded commit bank enables & addresses (direct into URAM wea/ena/addra).
+      always_ff @(posedge clk) begin
+        if (!rst_n_slr0) begin
+          commit_bank_en_slr0_q <= '0;
+        end else begin
+          commit_bank_en_slr0_q <= '0;
+          if (wr_en_slr0_q && (wr_word_idx_slr0_q == WORD_IDX_W'(WORDS_PER_ENTRY - 1))) begin
+            for (int b_i = 0; b_i < NUM_BANKS; b_i = b_i + 1) begin
+              for (int s = 0; s < SLOTS_PER_BANK; s = s + 1) begin
+                if ((((b_i * SLOTS_PER_BANK) + s) < NUM_TABLES) &&
+                    (wr_sel_slr0_q == TBL_SEL_W'((b_i * SLOTS_PER_BANK) + s))) begin
+                  commit_bank_en_slr0_q[b_i] <= 1'b1;
+                  commit_bank_addr_slr0_q    <= {SLOT_W'(s), wr_addr_slr0_q};
+                end
+              end
+            end
+          end
+        end
+      end
+
+      always_ff @(posedge clk) begin
+        if (!rst_n_slr1) begin
+          commit_bank_en_slr1_q <= '0;
+        end else begin
+          commit_bank_en_slr1_q <= '0;
+          if (wr_en_slr1_q && (wr_word_idx_slr1_q == WORD_IDX_W'(WORDS_PER_ENTRY - 1))) begin
+            for (int b_i = 0; b_i < NUM_BANKS; b_i = b_i + 1) begin
+              for (int s = 0; s < SLOTS_PER_BANK; s = s + 1) begin
+                if ((((b_i * SLOTS_PER_BANK) + s) < NUM_TABLES) &&
+                    (wr_sel_slr1_q == TBL_SEL_W'((b_i * SLOTS_PER_BANK) + s))) begin
+                  commit_bank_en_slr1_q[b_i] <= 1'b1;
+                  commit_bank_addr_slr1_q    <= {SLOT_W'(s), wr_addr_slr1_q};
+                end
+              end
+            end
+          end
+        end
+      end
+
+      always_ff @(posedge clk) begin
+        if (!rst_n_slr2) begin
+          commit_bank_en_slr2_q <= '0;
+        end else begin
+          commit_bank_en_slr2_q <= '0;
+          if (wr_en_slr2_q && (wr_word_idx_slr2_q == WORD_IDX_W'(WORDS_PER_ENTRY - 1))) begin
+            for (int b_i = 0; b_i < NUM_BANKS; b_i = b_i + 1) begin
+              for (int s = 0; s < SLOTS_PER_BANK; s = s + 1) begin
+                if ((((b_i * SLOTS_PER_BANK) + s) < NUM_TABLES) &&
+                    (wr_sel_slr2_q == TBL_SEL_W'((b_i * SLOTS_PER_BANK) + s))) begin
+                  commit_bank_en_slr2_q[b_i] <= 1'b1;
+                  commit_bank_addr_slr2_q    <= {SLOT_W'(s), wr_addr_slr2_q};
+                end
+              end
+            end
+          end
         end
       end
     end else begin : gen_no_wr_stage
       logic _unused_wr;
-      assign _unused_wr = &{1'b0, rst_n, wr_en, wr_sel, wr_addr, wr_word_idx, wr_data};
-      assign wr_stage_q    = '0;
-      assign wr_stage_next = '0;
-      assign commit_en     = 1'b0;
-      assign commit_data   = '0;
+      assign _unused_wr = &{1'b0, rst_n_slr0, rst_n_slr1, rst_n_slr2,
+                            wr_en, wr_sel, wr_addr, wr_word_idx, wr_data};
+      assign commit_data             = '0;
+      assign commit_bank_en_slr0_q   = '0;
+      assign commit_bank_en_slr1_q   = '0;
+      assign commit_bank_en_slr2_q   = '0;
+      assign commit_bank_addr_slr0_q = '0;
+      assign commit_bank_addr_slr1_q = '0;
+      assign commit_bank_addr_slr2_q = '0;
     end
   endgenerate
 
@@ -127,8 +272,6 @@ module reduction_table_bank #(
       logic [READ_PHASES-1:0][BANK_ADDR_W-1:0] cand_addr_b_slr0;
       logic [READ_PHASES-1:0][BANK_ADDR_W-1:0] cand_addr_b_slr1;
       logic [READ_PHASES-1:0][BANK_ADDR_W-1:0] cand_addr_b_slr2;
-      logic                                    wr_bank_en;
-      logic [BANK_ADDR_W-1:0]                  wr_bank_addr;
 
       for (g_ph = 0; g_ph < READ_PHASES; g_ph = g_ph + 1) begin : gen_ph_addr
         localparam int SLOT_A = 2 * g_ph;
@@ -157,20 +300,6 @@ module reduction_table_bank #(
         end
       end
 
-      always_comb begin
-        logic [SLOT_W-1:0] wr_slot;
-        wr_bank_en = 1'b0;
-        wr_slot    = '0;
-        for (int s = 0; s < SLOTS_PER_BANK; s = s + 1) begin
-          if (((BANK_START + s) < NUM_TABLES) && commit_en &&
-              (wr_sel == TBL_SEL_W'(BANK_START + s))) begin
-            wr_bank_en = 1'b1;
-            wr_slot    = SLOT_W'(s);
-          end
-        end
-        wr_bank_addr = {wr_slot, wr_addr};
-      end
-
       if (TABLE_ROM_MODE) begin : gen_rom
         // BRAM ROM mode (UltraRAM does not support initial contents).
         (* rom_style = "block" *)
@@ -181,10 +310,16 @@ module reduction_table_bank #(
         logic [BANK_ADDR_W-1:0] rd_addr_b_rom;
         logic                   _unused_slr_rom;
 
-        assign _unused_slr_rom = &{1'b0, rd_en_slr0, rd_en_slr2, oreg_en_slr0, oreg_en_slr2,
-                                   rd_phase_slr0, rd_phase_slr2, vp_limbs_slr0, vp_limbs_slr2};
-        assign rd_addr_a_rom   = cand_addr_a_slr1[rd_phase_slr1];
-        assign rd_addr_b_rom   = cand_addr_b_slr1[rd_phase_slr1];
+        assign _unused_slr_rom = &{1'b0,
+                                   rd_en_slr0[g_b], rd_en_slr2[g_b],
+                                   oreg_en_slr0[g_b], oreg_en_slr2[g_b],
+                                   rd_phase_slr0[g_b], rd_phase_slr2[g_b],
+                                   commit_bank_en_slr0_q[g_b], commit_bank_en_slr1_q[g_b], commit_bank_en_slr2_q[g_b],
+                                   commit_bank_addr_slr0_q, commit_bank_addr_slr1_q, commit_bank_addr_slr2_q,
+                                   commit_data,
+                                   vp_limbs_slr0, vp_limbs_slr2};
+        assign rd_addr_a_rom   = cand_addr_a_slr1[rd_phase_slr1[g_b]];
+        assign rd_addr_b_rom   = cand_addr_b_slr1[rd_phase_slr1[g_b]];
 
         initial begin
           logic [MOD_BITS-1:0] slot_tmp [0:SLOT_DEPTH-1];
@@ -208,19 +343,19 @@ module reduction_table_bank #(
         end
 
         always_ff @(posedge clk) begin
-          if (rd_en_slr1) begin
+          if (rd_en_slr1[g_b]) begin
             rom_reg_a <= mem[rd_addr_a_rom];
           end
-          if (oreg_en_slr1) begin
+          if (oreg_en_slr1[g_b]) begin
             port_a_out[g_b] <= rom_reg_a;
           end
         end
 
         always_ff @(posedge clk) begin
-          if (rd_en_slr1) begin
+          if (rd_en_slr1[g_b]) begin
             rom_reg_b <= mem[rd_addr_b_rom];
           end
-          if (oreg_en_slr1) begin
+          if (oreg_en_slr1[g_b]) begin
             port_b_out[g_b] <= rom_reg_b;
           end
         end
@@ -231,6 +366,9 @@ module reduction_table_bank #(
         logic [BANK_ADDR_W-1:0] rd_addr_b_slr0;
         logic [BANK_ADDR_W-1:0] rd_addr_b_slr1;
         logic [BANK_ADDR_W-1:0] rd_addr_b_slr2;
+        logic                   wea_bank_slr0;
+        logic                   wea_bank_slr1;
+        logic                   wea_bank_slr2;
         logic                   ena_bank_slr0;
         logic                   ena_bank_slr1;
         logic                   ena_bank_slr2;
@@ -238,25 +376,29 @@ module reduction_table_bank #(
         logic [BANK_ADDR_W-1:0] addra_bank_slr1;
         logic [BANK_ADDR_W-1:0] addra_bank_slr2;
 
-        assign rd_addr_a_slr0  = cand_addr_a_slr0[rd_phase_slr0];
-        assign rd_addr_a_slr1  = cand_addr_a_slr1[rd_phase_slr1];
-        assign rd_addr_a_slr2  = cand_addr_a_slr2[rd_phase_slr2];
-        assign rd_addr_b_slr0  = cand_addr_b_slr0[rd_phase_slr0];
-        assign rd_addr_b_slr1  = cand_addr_b_slr1[rd_phase_slr1];
-        assign rd_addr_b_slr2  = cand_addr_b_slr2[rd_phase_slr2];
+        assign rd_addr_a_slr0  = cand_addr_a_slr0[rd_phase_slr0[g_b]];
+        assign rd_addr_a_slr1  = cand_addr_a_slr1[rd_phase_slr1[g_b]];
+        assign rd_addr_a_slr2  = cand_addr_a_slr2[rd_phase_slr2[g_b]];
+        assign rd_addr_b_slr0  = cand_addr_b_slr0[rd_phase_slr0[g_b]];
+        assign rd_addr_b_slr1  = cand_addr_b_slr1[rd_phase_slr1[g_b]];
+        assign rd_addr_b_slr2  = cand_addr_b_slr2[rd_phase_slr2[g_b]];
 
-        assign ena_bank_slr0   = wr_bank_en || rd_en_slr0;
-        assign ena_bank_slr1   = wr_bank_en || rd_en_slr1;
-        assign ena_bank_slr2   = wr_bank_en || rd_en_slr2;
-        assign addra_bank_slr0 = wr_bank_en ? wr_bank_addr : rd_addr_a_slr0;
-        assign addra_bank_slr1 = wr_bank_en ? wr_bank_addr : rd_addr_a_slr1;
-        assign addra_bank_slr2 = wr_bank_en ? wr_bank_addr : rd_addr_a_slr2;
+        assign wea_bank_slr0   = commit_bank_en_slr0_q[g_b];
+        assign wea_bank_slr1   = commit_bank_en_slr1_q[g_b];
+        assign wea_bank_slr2   = commit_bank_en_slr2_q[g_b];
+        assign ena_bank_slr0   = wea_bank_slr0 || rd_en_slr0[g_b];
+        assign ena_bank_slr1   = wea_bank_slr1 || rd_en_slr1[g_b];
+        assign ena_bank_slr2   = wea_bank_slr2 || rd_en_slr2[g_b];
+        assign addra_bank_slr0 = wea_bank_slr0 ? commit_bank_addr_slr0_q : rd_addr_a_slr0;
+        assign addra_bank_slr1 = wea_bank_slr1 ? commit_bank_addr_slr1_q : rd_addr_a_slr1;
+        assign addra_bank_slr2 = wea_bank_slr2 ? commit_bank_addr_slr2_q : rd_addr_a_slr2;
 
         // Slice MOD_BITS into 72-bit native URAM288/RAMB36E2 width slices.
         for (g_s = 0; g_s < NUM_SLICES; g_s = g_s + 1) begin : gen_slice
           localparam int SLICE_OFF = g_s * 72;
           localparam int SLICE_W   = ((SLICE_OFF + 72) <= MOD_BITS) ? 72 : (MOD_BITS - SLICE_OFF);
 
+          logic                   sl_wea;
           logic                   sl_ena;
           logic [BANK_ADDR_W-1:0] sl_addra;
           logic                   sl_regcea;
@@ -265,26 +407,29 @@ module reduction_table_bank #(
           logic                   sl_regceb;
 
           if (g_s < SLICE_SLR0_END) begin : gen_ctrl_slr0
+            assign sl_wea    = wea_bank_slr0;
             assign sl_ena    = ena_bank_slr0;
             assign sl_addra  = addra_bank_slr0;
-            assign sl_regcea = oreg_en_slr0;
-            assign sl_enb    = rd_en_slr0;
+            assign sl_regcea = oreg_en_slr0[g_b];
+            assign sl_enb    = rd_en_slr0[g_b];
             assign sl_addrb  = rd_addr_b_slr0;
-            assign sl_regceb = oreg_en_slr0;
+            assign sl_regceb = oreg_en_slr0[g_b];
           end else if (g_s < SLICE_SLR1_END) begin : gen_ctrl_slr1
+            assign sl_wea    = wea_bank_slr1;
             assign sl_ena    = ena_bank_slr1;
             assign sl_addra  = addra_bank_slr1;
-            assign sl_regcea = oreg_en_slr1;
-            assign sl_enb    = rd_en_slr1;
+            assign sl_regcea = oreg_en_slr1[g_b];
+            assign sl_enb    = rd_en_slr1[g_b];
             assign sl_addrb  = rd_addr_b_slr1;
-            assign sl_regceb = oreg_en_slr1;
+            assign sl_regceb = oreg_en_slr1[g_b];
           end else begin : gen_ctrl_slr2
+            assign sl_wea    = wea_bank_slr2;
             assign sl_ena    = ena_bank_slr2;
             assign sl_addra  = addra_bank_slr2;
-            assign sl_regcea = oreg_en_slr2;
-            assign sl_enb    = rd_en_slr2;
+            assign sl_regcea = oreg_en_slr2[g_b];
+            assign sl_enb    = rd_en_slr2[g_b];
             assign sl_addrb  = rd_addr_b_slr2;
-            assign sl_regceb = oreg_en_slr2;
+            assign sl_regceb = oreg_en_slr2[g_b];
           end
 
           tdp_ram_slice #(
@@ -295,7 +440,7 @@ module reduction_table_bank #(
           ) u_slice (
               .clk    (clk),
               .ena    (sl_ena),
-              .wea    (wr_bank_en),
+              .wea    (sl_wea),
               .addra  (sl_addra),
               .dina   (commit_data[SLICE_OFF +: SLICE_W]),
               .regcea (sl_regcea),

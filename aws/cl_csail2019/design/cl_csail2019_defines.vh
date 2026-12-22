@@ -28,7 +28,7 @@
 `endif
 
 `ifndef CSAIL_READ_PHASES
-`define CSAIL_READ_PHASES 3
+`define CSAIL_READ_PHASES 4
 `endif
 
 `ifndef CSAIL_TABLE_ROM_MODE

@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 // Top-level portable CSAIL 2019 multi-cycle modular squaring solver core.
-// Executes one modular squaring every FOLD_FACTOR * (READ_PHASES + 6) + 5 clock cycles.
+// Executes one modular squaring every FOLD_FACTOR * (READ_PHASES + 7) + 8 clock cycles.
 module csail2019_solver_core #(
     parameter int    MOD_BITS        = csail2019_pkg::DEFAULT_MOD_BITS,
     parameter int    LIMB_W          = csail2019_pkg::DEFAULT_LIMB_W,
@@ -32,7 +32,7 @@ module csail2019_solver_core #(
     input  logic                         soft_reset,
     input  logic [63:0]                  target_iter,
     input  logic [63:0]                  chkpt_interval,
-    // State limb register bank access (RW in IDLE, RO in PAUSED/DONE)
+    // State limb register bank access (RW in IDLE, RO in PAUSED/DONE; 1-cycle registered readback)
     input  logic                         state_wr_en,
     input  logic [LIMB_IDX_W-1:0]        state_wr_idx,
     input  logic [LIMB_BITS-1:0]         state_wr_data,
@@ -52,23 +52,40 @@ module csail2019_solver_core #(
 
   import csail2019_pkg::*;
 
-  typedef enum logic [2:0] {
-    PH_STATE_DIST = 3'd0,
-    PH_S0_0       = 3'd1,
-    PH_S0_1       = 3'd2,
-    PH_S0_2       = 3'd3,
-    PH_S0_3       = 3'd4,
-    PH_HORNER     = 3'd5
+  typedef enum logic [3:0] {
+    PH_STATE_DIST = 4'd0,
+    PH_S0_0       = 4'd1,
+    PH_S0_1       = 4'd2,
+    PH_S0_2       = 4'd3,
+    PH_S0_3       = 4'd4,
+    PH_S0_4       = 4'd5,
+    PH_S0_5       = 4'd6,
+    PH_HORNER     = 4'd7,
+    PH_STATE_NORM = 4'd8
   } iter_phase_e;
 
   localparam int S_LIMB_W     = LIMB_W + 2;
   localparam int SLICE_W      = clog2_safe(FOLD_FACTOR);
   localparam int PHASE_W      = clog2_safe(READ_PHASES);
-  localparam int SUB_W        = clog2_safe(READ_PHASES + 6);
+  localparam int SUB_W        = clog2_safe(READ_PHASES + 7);
   localparam int D0_W         = clog2_safe(BASE_LIMBS);
   localparam int LO_IDX_W     = clog2_safe(WINDOW_LIMBS + 2);
-  localparam int COL_SLR0_END = (BASE_LIMBS == 192) ? 68  : ((BASE_LIMBS >= 3) ? ((BASE_LIMBS + 2) / 3) : 1);
-  localparam int COL_SLR1_END = (BASE_LIMBS == 192) ? 130 : ((BASE_LIMBS >= 3) ? (((2 * BASE_LIMBS) + 1) / 3) : BASE_LIMBS);
+  localparam int COL_SLR0_END = (BASE_LIMBS == 192) ? 63  : ((BASE_LIMBS >= 3) ? ((BASE_LIMBS + 2) / 3) : 1);
+  localparam int COL_SLR1_END = (BASE_LIMBS == 192) ? 126 : ((BASE_LIMBS >= 3) ? (((2 * BASE_LIMBS) + 1) / 3) : BASE_LIMBS);
+  localparam int RD_GRP_SZ    = 16;
+  localparam int RD_NUM_GRP   = (NUM_LIMBS + RD_GRP_SZ - 1) / RD_GRP_SZ;
+  localparam int RD_GRP_W     = clog2_safe(RD_NUM_GRP);
+
+  // Per-SLR local reset hubs (3 FFs driven from rst_n; prevents cross-SLR reset replication).
+  (* equivalent_register_removal = "no", dont_touch = "true" *) logic rst_n_slr0_q;
+  (* equivalent_register_removal = "no", dont_touch = "true" *) logic rst_n_slr1_q;
+  (* equivalent_register_removal = "no", dont_touch = "true" *) logic rst_n_slr2_q;
+
+  always_ff @(posedge clk) begin
+    rst_n_slr0_q <= rst_n;
+    rst_n_slr1_q <= rst_n;
+    rst_n_slr2_q <= rst_n;
+  end
 
   solver_state_e                          fsm_state_q;
   iter_phase_e                            iter_phase_q;
@@ -78,37 +95,49 @@ module csail2019_solver_core #(
   logic [63:0]                            chkpt_rem_q;
   logic                                   iter_done_q;
 
-  (* equivalent_register_removal = "no" *)
-  logic [NUM_LIMBS-1:0][LIMB_BITS-1:0]    state_mid_q;
-  (* equivalent_register_removal = "no" *)
-  logic [NUM_LIMBS-1:0][LIMB_BITS-1:0]    state_slr0_q;
-  (* equivalent_register_removal = "no" *)
-  logic [NUM_LIMBS-1:0][LIMB_BITS-1:0]    state_slr1_q;
-  (* equivalent_register_removal = "no" *)
-  logic [NUM_LIMBS-1:0][LIMB_BITS-1:0]    state_slr2_q;
+  // SLR1-hub state_mid_q + 1 resetless bank per SLR (keep/shreg_extract=no blocks DSP A1/B1 absorption).
+  (* equivalent_register_removal = "no", shreg_extract = "no", keep = "true" *) logic [NUM_LIMBS-1:0][LIMB_BITS-1:0] state_mid_q;
+  (* equivalent_register_removal = "no", shreg_extract = "no", keep = "true" *) logic [NUM_LIMBS-1:0][LIMB_BITS-1:0] state_slr0_q;
+  (* equivalent_register_removal = "no", shreg_extract = "no", keep = "true" *) logic [NUM_LIMBS-1:0][LIMB_BITS-1:0] state_slr1_q;
+  (* equivalent_register_removal = "no", shreg_extract = "no", keep = "true" *) logic [NUM_LIMBS-1:0][LIMB_BITS-1:0] state_slr2_q;
+
+  // 2-stage registered 16-to-1 -> RD_NUM_GRP-to-1 readback mux (anchored in SLR1).
+  logic [RD_NUM_GRP-1:0][LIMB_BITS-1:0]   state_rd_grp_q;
+  logic [RD_GRP_W-1:0]                    state_rd_grp_sel_q;
+  logic                                   state_rd_oob_q;
+
   logic [BASE_LIMBS-1:0][S_LIMB_W-1:0]    x_lo_q;
   logic [BASE_LIMBS-1:0][S_LIMB_W-1:0]    x_lo_next;
   logic [1:0][S_LIMB_W-1:0]               lo_spill_q;
 
-  (* equivalent_register_removal = "no" *) logic x_lo_acc_en_slr0_q;
-  (* equivalent_register_removal = "no" *) logic x_lo_acc_en_slr1_q;
-  (* equivalent_register_removal = "no" *) logic x_lo_acc_en_slr2_q;
-  (* equivalent_register_removal = "no" *) logic x_lo_clr_slr0_q;
-  (* equivalent_register_removal = "no" *) logic x_lo_clr_slr1_q;
-  (* equivalent_register_removal = "no" *) logic x_lo_clr_slr2_q;
-  (* equivalent_register_removal = "no" *) logic state_load_slr1_q;
-  (* equivalent_register_removal = "no" *) logic state_dist_slr0_q;
-  (* equivalent_register_removal = "no" *) logic state_dist_slr1_q;
-  (* equivalent_register_removal = "no" *) logic state_dist_slr2_q;
+  // Per-SLR distributed lo_limbs & d0 copies (zero SLR crossing into x_lo_q).
+  (* equivalent_register_removal = "no" *) logic [WINDOW_LIMBS+1:0][S_LIMB_W-1:0] lo_limbs_slr0_q;
+  (* equivalent_register_removal = "no" *) logic [WINDOW_LIMBS+1:0][S_LIMB_W-1:0] lo_limbs_slr1_d_q;
+  (* equivalent_register_removal = "no" *) logic [WINDOW_LIMBS+1:0][S_LIMB_W-1:0] lo_limbs_slr2_q;
+  (* equivalent_register_removal = "no" *) logic [D0_W-1:0]                       d0_slr0_q;
+  (* equivalent_register_removal = "no" *) logic [D0_W-1:0]                       d0_slr1_q;
+  (* equivalent_register_removal = "no" *) logic [D0_W-1:0]                       d0_slr2_q;
+
+  (* equivalent_register_removal = "no", max_fanout = 64 *) logic x_lo_dist_slr0_q;
+  (* equivalent_register_removal = "no", max_fanout = 64 *) logic x_lo_dist_slr1_q;
+  (* equivalent_register_removal = "no", max_fanout = 64 *) logic x_lo_dist_slr2_q;
+  (* equivalent_register_removal = "no" *) logic [3:0]  x_lo_acc_en_slr0_q;
+  (* equivalent_register_removal = "no" *) logic [3:0]  x_lo_acc_en_slr1_q;
+  (* equivalent_register_removal = "no" *) logic [3:0]  x_lo_acc_en_slr2_q;
+  (* equivalent_register_removal = "no" *) logic [3:0]  x_lo_clr_slr0_q;
+  (* equivalent_register_removal = "no" *) logic [3:0]  x_lo_clr_slr1_q;
+  (* equivalent_register_removal = "no" *) logic [3:0]  x_lo_clr_slr2_q;
+  (* equivalent_register_removal = "no" *) logic [7:0]  state_load_slr1_q;
+  (* equivalent_register_removal = "no" *) logic [15:0] state_dist_slr0_q;
+  (* equivalent_register_removal = "no" *) logic [15:0] state_dist_slr1_q;
+  (* equivalent_register_removal = "no" *) logic [15:0] state_dist_slr2_q;
 
   logic                                   sq_slice_m_load;
   logic [SLICE_W-1:0]                     sq_slice_m_next;
   logic                                   sq_en_s1_pre;
-  logic [D0_W-1:0]                        sq_d0_slr0_q;
   logic [D0_W-1:0]                        sq_d0_slr1_q;
-  logic [D0_W-1:0]                        sq_d0_slr2_q;
-  logic [REDUCE_LIMBS-1:0][S_LIMB_W-1:0]  sq_hi_q;
-  logic [WINDOW_LIMBS+1:0][S_LIMB_W-1:0]  sq_lo_q;
+  logic [REDUCE_LIMBS-1:0][S_LIMB_W-1:0]  sq_hi_slr1_q;
+  logic [WINDOW_LIMBS+1:0][S_LIMB_W-1:0]  sq_lo_slr1_q;
 
   logic                                   red_vp_prep_pre;
   logic                                   red_rd_en_pre;
@@ -123,10 +152,10 @@ module csail2019_solver_core #(
   assign state           = fsm_state_q;
   assign curr_iter       = curr_iter_q;
   assign iter_done_pulse = iter_done_q;
-  assign state_rd_data   = (int'(state_rd_idx) < NUM_LIMBS) ? state_mid_q[state_rd_idx] : '0;
+  assign state_rd_data   = state_rd_oob_q ? '0 : state_rd_grp_q[state_rd_grp_sel_q];
 
-  logic _unused_acc_q;
-  assign _unused_acc_q = &{1'b0, red_acc_q[0][0]};
+  logic _unused_next_acc;
+  assign _unused_next_acc = &{1'b0, red_next_acc[0][0]};
 
   squarer_slice #(
       .BASE_LIMBS     (BASE_LIMBS),
@@ -141,19 +170,19 @@ module csail2019_solver_core #(
       .SLICE_W        (SLICE_W),
       .D0_W           (D0_W)
   ) u_squarer (
-      .clk           (clk),
-      .rst_n         (rst_n),
-      .slice_m_load  (sq_slice_m_load),
-      .slice_m_next  (sq_slice_m_next),
-      .en_s1_pre     (sq_en_s1_pre),
-      .limbs_in_slr0 (state_slr0_q),
-      .limbs_in_slr1 (state_slr1_q),
-      .limbs_in_slr2 (state_slr2_q),
-      .d0_slr0_q     (sq_d0_slr0_q),
-      .d0_slr1_q     (sq_d0_slr1_q),
-      .d0_slr2_q     (sq_d0_slr2_q),
-      .hi_limbs_q    (sq_hi_q),
-      .lo_limbs_q    (sq_lo_q)
+      .clk             (clk),
+      .rst_n_slr0      (rst_n_slr0_q),
+      .rst_n_slr1      (rst_n_slr1_q),
+      .rst_n_slr2      (rst_n_slr2_q),
+      .slice_m_load    (sq_slice_m_load),
+      .slice_m_next    (sq_slice_m_next),
+      .en_s1_pre       (sq_en_s1_pre),
+      .limbs_in_slr0   (state_slr0_q),
+      .limbs_in_slr1   (state_slr1_q),
+      .limbs_in_slr2   (state_slr2_q),
+      .d0_slr1_q       (sq_d0_slr1_q),
+      .hi_limbs_slr1_q (sq_hi_slr1_q),
+      .lo_limbs_slr1_q (sq_lo_slr1_q)
   );
 
   horner_reducer #(
@@ -179,13 +208,15 @@ module csail2019_solver_core #(
       .WORD_IDX_W      (WORD_IDX_W)
   ) u_reducer (
       .clk             (clk),
-      .rst_n           (rst_n),
+      .rst_n_slr0      (rst_n_slr0_q),
+      .rst_n_slr1      (rst_n_slr1_q),
+      .rst_n_slr2      (rst_n_slr2_q),
       .vp_prep_pre     (red_vp_prep_pre),
       .rd_en_pre       (red_rd_en_pre),
       .rd_phase_pre    (red_rd_phase_pre),
       .is_last_pre     (red_is_last_pre),
       .clr_pre         (red_clr_pre),
-      .hi_limbs        (sq_hi_q),
+      .hi_limbs        (sq_hi_slr1_q),
       .lo_spill        (lo_spill_q),
       .x_lo            (x_lo_q),
       .tbl_wr_en       (tbl_wr_en && (fsm_state_q == STATE_IDLE)),
@@ -197,9 +228,7 @@ module csail2019_solver_core #(
       .next_acc_comb   (red_next_acc)
   );
 
-  // Schedule decoder for the (FOLD_FACTOR * (READ_PHASES + 6) + 5)-cycle loop.
-  // Drives pre-registered SLR1-hub and per-SLR control pipelines in squarer_slice and
-  // horner_reducer, and stays decoupled from external `start` and `soft_reset`.
+  // Schedule decoder for the (FOLD_FACTOR * (READ_PHASES + 7) + 8)-cycle loop.
   always_comb begin
     sq_slice_m_load  = 1'b0;
     sq_slice_m_next  = '0;
@@ -235,6 +264,12 @@ module csail2019_solver_core #(
         end
 
         PH_S0_3: begin
+        end
+
+        PH_S0_4: begin
+        end
+
+        PH_S0_5: begin
           red_vp_prep_pre = 1'b1;
           red_is_last_pre = (FOLD_FACTOR == 1);
         end
@@ -255,18 +290,23 @@ module csail2019_solver_core #(
             red_rd_phase_pre = PHASE_W'(sub_q - SUB_W'(1));
           end
 
-          if (!red_is_last && (sub_q == SUB_W'(READ_PHASES + 2))) begin
+          if (!red_is_last && (sub_q == SUB_W'(READ_PHASES + 1))) begin
             sq_en_s1_pre = 1'b1;
           end
 
-          if (sub_q == SUB_W'(READ_PHASES + 5)) begin
-            if (red_is_last) begin
-              iter_complete = 1'b1;
-            end else begin
+          if (sub_q == SUB_W'(READ_PHASES + 6)) begin
+            if (!red_is_last) begin
               red_vp_prep_pre = 1'b1;
               red_is_last_pre = ((m_q + SLICE_W'(1)) == SLICE_W'(FOLD_FACTOR - 1));
             end
           end
+        end
+
+        PH_STATE_NORM: begin
+          iter_complete   = 1'b1;
+          red_clr_pre     = 1'b0;
+          sq_slice_m_load = 1'b1;
+          sq_slice_m_next = '0;
         end
 
         default: begin
@@ -275,132 +315,179 @@ module csail2019_solver_core #(
     end
   end
 
-  // Accumulate sq_lo_q at window offset sq_d0_slr*_q into x_lo_next (per-SLR d0 copy).
+  // Local per-SLR accumulation of lo_limbs_slr*_q at window offset d0_slr*_q (zero SLR crossing).
   always_comb begin
     int offset_j;
 
     x_lo_next = x_lo_q;
     for (int j = 0; j < BASE_LIMBS; j = j + 1) begin
       if (j < COL_SLR0_END) begin
-        offset_j = j - int'(sq_d0_slr0_q);
+        offset_j = j - int'(d0_slr0_q);
+        if ((offset_j >= 0) && (offset_j < (WINDOW_LIMBS + 2))) begin
+          x_lo_next[j] = x_lo_q[j] + lo_limbs_slr0_q[offset_j[LO_IDX_W-1:0]];
+        end
       end else if (j < COL_SLR1_END) begin
-        offset_j = j - int'(sq_d0_slr1_q);
+        offset_j = j - int'(d0_slr1_q);
+        if ((offset_j >= 0) && (offset_j < (WINDOW_LIMBS + 2))) begin
+          x_lo_next[j] = x_lo_q[j] + lo_limbs_slr1_d_q[offset_j[LO_IDX_W-1:0]];
+        end
       end else begin
-        offset_j = j - int'(sq_d0_slr2_q);
-      end
-      if ((offset_j >= 0) && (offset_j < (WINDOW_LIMBS + 2))) begin
-        x_lo_next[j] = x_lo_q[j] + sq_lo_q[offset_j[LO_IDX_W-1:0]];
+        offset_j = j - int'(d0_slr2_q);
+        if ((offset_j >= 0) && (offset_j < (WINDOW_LIMBS + 2))) begin
+          x_lo_next[j] = x_lo_q[j] + lo_limbs_slr2_q[offset_j[LO_IDX_W-1:0]];
+        end
       end
     end
   end
 
+  // Per-SLR pre-registered datapath control FFs (zero soft_reset coupling into wide CE nets).
   always_ff @(posedge clk) begin
-    if (!rst_n) begin
-      fsm_state_q        <= STATE_IDLE;
-      iter_phase_q       <= PH_STATE_DIST;
-      m_q                <= '0;
-      sub_q              <= '0;
-      curr_iter_q        <= 64'd0;
-      chkpt_rem_q        <= 64'd0;
-      iter_done_q        <= 1'b0;
-      state_mid_q        <= '0;
-      state_slr0_q       <= '0;
-      state_slr1_q       <= '0;
-      state_slr2_q       <= '0;
-      x_lo_q             <= '0;
-      lo_spill_q         <= '0;
-      x_lo_acc_en_slr0_q <= 1'b0;
-      x_lo_acc_en_slr1_q <= 1'b0;
-      x_lo_acc_en_slr2_q <= 1'b0;
-      x_lo_clr_slr0_q    <= 1'b1;
-      x_lo_clr_slr1_q    <= 1'b1;
-      x_lo_clr_slr2_q    <= 1'b1;
-      state_load_slr1_q  <= 1'b0;
-      state_dist_slr0_q  <= 1'b1;
-      state_dist_slr1_q  <= 1'b1;
-      state_dist_slr2_q  <= 1'b1;
-    end else if (soft_reset) begin
-      fsm_state_q        <= STATE_IDLE;
-      iter_phase_q       <= PH_STATE_DIST;
-      m_q                <= '0;
-      sub_q              <= '0;
-      curr_iter_q        <= 64'd0;
-      chkpt_rem_q        <= 64'd0;
-      iter_done_q        <= 1'b0;
-      x_lo_q             <= '0;
-      lo_spill_q         <= '0;
-      x_lo_acc_en_slr0_q <= 1'b0;
-      x_lo_acc_en_slr1_q <= 1'b0;
-      x_lo_acc_en_slr2_q <= 1'b0;
-      x_lo_clr_slr0_q    <= 1'b1;
-      x_lo_clr_slr1_q    <= 1'b1;
-      x_lo_clr_slr2_q    <= 1'b1;
-      state_load_slr1_q  <= 1'b0;
-      state_dist_slr0_q  <= 1'b1;
-      state_dist_slr1_q  <= 1'b1;
-      state_dist_slr2_q  <= 1'b1;
+    if (!rst_n_slr0_q) begin
+      x_lo_dist_slr0_q   <= 1'b0;
+      x_lo_acc_en_slr0_q <= 4'h0;
+      x_lo_clr_slr0_q    <= 4'hF;
+      state_dist_slr0_q  <= 16'hFFFF;
+    end else begin
+      x_lo_dist_slr0_q   <= !soft_reset && (fsm_state_q == STATE_RUN) && red_vp_prep_pre;
+      x_lo_acc_en_slr0_q <= {4{!soft_reset && x_lo_dist_slr0_q}};
+      x_lo_clr_slr0_q    <= {4{soft_reset || (fsm_state_q != STATE_RUN) || (iter_phase_q == PH_STATE_DIST)}};
+      state_dist_slr0_q  <= {16{soft_reset || (fsm_state_q != STATE_RUN) || iter_complete}};
+    end
+  end
+
+  always_ff @(posedge clk) begin
+    if (!rst_n_slr1_q) begin
+      x_lo_dist_slr1_q   <= 1'b0;
+      x_lo_acc_en_slr1_q <= 4'h0;
+      x_lo_clr_slr1_q    <= 4'hF;
+      state_load_slr1_q  <= 8'h00;
+      state_dist_slr1_q  <= 16'hFFFF;
+    end else begin
+      x_lo_dist_slr1_q   <= !soft_reset && (fsm_state_q == STATE_RUN) && red_vp_prep_pre;
+      x_lo_acc_en_slr1_q <= {4{!soft_reset && x_lo_dist_slr1_q}};
+      x_lo_clr_slr1_q    <= {4{soft_reset || (fsm_state_q != STATE_RUN) || (iter_phase_q == PH_STATE_DIST)}};
+      state_load_slr1_q  <= {8{!soft_reset && (fsm_state_q == STATE_RUN) && (iter_phase_q == PH_HORNER) &&
+                                (sub_q == SUB_W'(READ_PHASES + 6)) && (m_q == SLICE_W'(FOLD_FACTOR - 1))}};
+      state_dist_slr1_q  <= {16{soft_reset || (fsm_state_q != STATE_RUN) || iter_complete}};
+    end
+  end
+
+  always_ff @(posedge clk) begin
+    if (!rst_n_slr2_q) begin
+      x_lo_dist_slr2_q   <= 1'b0;
+      x_lo_acc_en_slr2_q <= 4'h0;
+      x_lo_clr_slr2_q    <= 4'hF;
+      state_dist_slr2_q  <= 16'hFFFF;
+    end else begin
+      x_lo_dist_slr2_q   <= !soft_reset && (fsm_state_q == STATE_RUN) && red_vp_prep_pre;
+      x_lo_acc_en_slr2_q <= {4{!soft_reset && x_lo_dist_slr2_q}};
+      x_lo_clr_slr2_q    <= {4{soft_reset || (fsm_state_q != STATE_RUN) || (iter_phase_q == PH_STATE_DIST)}};
+      state_dist_slr2_q  <= {16{soft_reset || (fsm_state_q != STATE_RUN) || iter_complete}};
+    end
+  end
+
+  // Resetless per-SLR lo_limbs/d0 distribution + x_lo_q + SLR1-anchored lo_spill_q.
+  always_ff @(posedge clk) begin
+    if (x_lo_dist_slr0_q) begin
+      lo_limbs_slr0_q <= sq_lo_slr1_q;
+      d0_slr0_q       <= sq_d0_slr1_q;
+    end
+    if (x_lo_dist_slr1_q) begin
+      lo_limbs_slr1_d_q <= sq_lo_slr1_q;
+      d0_slr1_q         <= sq_d0_slr1_q;
+    end
+    if (x_lo_dist_slr2_q) begin
+      lo_limbs_slr2_q <= sq_lo_slr1_q;
+      d0_slr2_q       <= sq_d0_slr1_q;
+    end
+
+    for (int j = 0; j < COL_SLR0_END; j = j + 1) begin
+      if (x_lo_clr_slr0_q[j % 4]) begin
+        x_lo_q[j] <= '0;
+      end else if (x_lo_acc_en_slr0_q[j % 4]) begin
+        x_lo_q[j] <= x_lo_next[j];
+      end
+    end
+    for (int j = COL_SLR0_END; j < COL_SLR1_END; j = j + 1) begin
+      if (x_lo_clr_slr1_q[j % 4]) begin
+        x_lo_q[j] <= '0;
+      end else if (x_lo_acc_en_slr1_q[j % 4]) begin
+        x_lo_q[j] <= x_lo_next[j];
+      end
+    end
+    for (int j = COL_SLR1_END; j < BASE_LIMBS; j = j + 1) begin
+      if (x_lo_clr_slr2_q[j % 4]) begin
+        x_lo_q[j] <= '0;
+      end else if (x_lo_acc_en_slr2_q[j % 4]) begin
+        x_lo_q[j] <= x_lo_next[j];
+      end
+    end
+
+    if (x_lo_clr_slr1_q[0]) begin
+      lo_spill_q <= '0;
+    end else if (x_lo_acc_en_slr1_q[0] && (d0_slr1_q == D0_W'(BASE_LIMBS - WINDOW_LIMBS))) begin
+      lo_spill_q[0] <= lo_spill_q[0] + lo_limbs_slr1_d_q[WINDOW_LIMBS];
+      lo_spill_q[1] <= lo_spill_q[1] + lo_limbs_slr1_d_q[WINDOW_LIMBS + 1];
+    end
+  end
+
+  // SLR1-hub state_mid_q (no soft_reset coupling; uses replicated state_load_slr1_q).
+  always_ff @(posedge clk) begin
+    if (!rst_n_slr1_q) begin
+      state_mid_q <= '0;
+    end else begin
+      for (int j = 0; j < NUM_LIMBS; j = j + 1) begin
+        if (state_load_slr1_q[j % 8]) begin
+          state_mid_q[j] <= red_acc_q[j];
+        end else if ((fsm_state_q == STATE_IDLE) && state_wr_en && (state_wr_idx == LIMB_IDX_W'(j))) begin
+          state_mid_q[j] <= state_wr_data;
+        end
+      end
+    end
+  end
+
+  // Resetless pure FF-to-FF state banks (driven directly by replicated state_dist_slr*_q).
+  always_ff @(posedge clk) begin
+    for (int j = 0; j < NUM_LIMBS; j = j + 1) begin
+      if (state_dist_slr0_q[j % 16]) begin
+        state_slr0_q[j] <= state_mid_q[j];
+      end
+      if (state_dist_slr1_q[j % 16]) begin
+        state_slr1_q[j] <= state_mid_q[j];
+      end
+      if (state_dist_slr2_q[j % 16]) begin
+        state_slr2_q[j] <= state_mid_q[j];
+      end
+    end
+  end
+
+  // 2-stage registered state readback mux (16-to-1 -> RD_NUM_GRP-to-1 in SLR1).
+  always_ff @(posedge clk) begin
+    for (int g = 0; g < RD_NUM_GRP; g = g + 1) begin
+      int idx_in;
+      idx_in = (g * RD_GRP_SZ) + int'(state_rd_idx[3:0]);
+      if (idx_in < NUM_LIMBS) begin
+        state_rd_grp_q[g] <= state_mid_q[idx_in];
+      end else begin
+        state_rd_grp_q[g] <= '0;
+      end
+    end
+    state_rd_grp_sel_q <= RD_GRP_W'(state_rd_idx >> 4);
+    state_rd_oob_q     <= (int'(state_rd_idx) >= NUM_LIMBS);
+  end
+
+  // Solver control FSM (SLR1).
+  always_ff @(posedge clk) begin
+    if (!rst_n_slr1_q || soft_reset) begin
+      fsm_state_q  <= STATE_IDLE;
+      iter_phase_q <= PH_STATE_DIST;
+      m_q          <= '0;
+      sub_q        <= '0;
+      curr_iter_q  <= 64'd0;
+      chkpt_rem_q  <= 64'd0;
+      iter_done_q  <= 1'b0;
     end else begin
       iter_done_q <= 1'b0;
-
-      // Per-SLR pre-registered datapath control FFs.
-      x_lo_acc_en_slr0_q <= (fsm_state_q == STATE_RUN) && red_vp_prep_pre;
-      x_lo_acc_en_slr1_q <= (fsm_state_q == STATE_RUN) && red_vp_prep_pre;
-      x_lo_acc_en_slr2_q <= (fsm_state_q == STATE_RUN) && red_vp_prep_pre;
-      x_lo_clr_slr0_q    <= (fsm_state_q != STATE_RUN) || (iter_phase_q == PH_STATE_DIST);
-      x_lo_clr_slr1_q    <= (fsm_state_q != STATE_RUN) || (iter_phase_q == PH_STATE_DIST);
-      x_lo_clr_slr2_q    <= (fsm_state_q != STATE_RUN) || (iter_phase_q == PH_STATE_DIST);
-      state_load_slr1_q  <= (fsm_state_q == STATE_RUN) && (iter_phase_q == PH_HORNER) &&
-                            (sub_q == SUB_W'(READ_PHASES + 4)) && (m_q == SLICE_W'(FOLD_FACTOR - 1));
-      state_dist_slr0_q  <= (fsm_state_q != STATE_RUN) || iter_complete;
-      state_dist_slr1_q  <= (fsm_state_q != STATE_RUN) || iter_complete;
-      state_dist_slr2_q  <= (fsm_state_q != STATE_RUN) || iter_complete;
-
-      // Per-SLR x_lo_q and lo_spill_q updates.
-      for (int j = 0; j < COL_SLR0_END; j = j + 1) begin
-        if (x_lo_clr_slr0_q) begin
-          x_lo_q[j] <= '0;
-        end else if (x_lo_acc_en_slr0_q) begin
-          x_lo_q[j] <= x_lo_next[j];
-        end
-      end
-      for (int j = COL_SLR0_END; j < COL_SLR1_END; j = j + 1) begin
-        if (x_lo_clr_slr1_q) begin
-          x_lo_q[j] <= '0;
-        end else if (x_lo_acc_en_slr1_q) begin
-          x_lo_q[j] <= x_lo_next[j];
-        end
-      end
-      for (int j = COL_SLR1_END; j < BASE_LIMBS; j = j + 1) begin
-        if (x_lo_clr_slr2_q) begin
-          x_lo_q[j] <= '0;
-        end else if (x_lo_acc_en_slr2_q) begin
-          x_lo_q[j] <= x_lo_next[j];
-        end
-      end
-
-      if (x_lo_clr_slr2_q) begin
-        lo_spill_q <= '0;
-      end else if (x_lo_acc_en_slr2_q && (sq_d0_slr2_q == D0_W'(BASE_LIMBS - WINDOW_LIMBS))) begin
-        lo_spill_q[0] <= lo_spill_q[0] + sq_lo_q[WINDOW_LIMBS];
-        lo_spill_q[1] <= lo_spill_q[1] + sq_lo_q[WINDOW_LIMBS + 1];
-      end
-
-      // SLR1-hub state_mid_q (max 1 hop from red_next_acc), then pure FF-to-FF fanout to SLR0/1/2.
-      if (state_load_slr1_q) begin
-        state_mid_q <= red_next_acc;
-      end else if ((fsm_state_q == STATE_IDLE) && state_wr_en && (int'(state_wr_idx) < NUM_LIMBS)) begin
-        state_mid_q[state_wr_idx] <= state_wr_data;
-      end
-
-      if (state_dist_slr0_q) begin
-        state_slr0_q <= state_mid_q;
-      end
-      if (state_dist_slr1_q) begin
-        state_slr1_q <= state_mid_q;
-      end
-      if (state_dist_slr2_q) begin
-        state_slr2_q <= state_mid_q;
-      end
 
       case (fsm_state_q)
         STATE_IDLE: begin
@@ -437,32 +524,47 @@ module csail2019_solver_core #(
             end
 
             PH_S0_3: begin
+              iter_phase_q <= PH_S0_4;
+            end
+
+            PH_S0_4: begin
+              iter_phase_q <= PH_S0_5;
+            end
+
+            PH_S0_5: begin
               iter_phase_q <= PH_HORNER;
               m_q          <= '0;
               sub_q        <= '0;
             end
 
             PH_HORNER: begin
-              if (iter_complete) begin
-                curr_iter_q  <= curr_iter_q + 64'd1;
-                iter_done_q  <= 1'b1;
-                iter_phase_q <= PH_STATE_DIST;
-                m_q          <= '0;
-                sub_q        <= '0;
-
-                if ((curr_iter_q + 64'd1) >= target_iter) begin
-                  fsm_state_q <= STATE_DONE;
-                end else if (pause_req || ((chkpt_interval != 64'd0) && (chkpt_rem_q <= 64'd1))) begin
-                  fsm_state_q <= STATE_PAUSED;
-                  chkpt_rem_q <= chkpt_interval;
-                end else if (chkpt_interval != 64'd0) begin
-                  chkpt_rem_q <= chkpt_rem_q - 64'd1;
+              if (sub_q == SUB_W'(READ_PHASES + 6)) begin
+                if (m_q == SLICE_W'(FOLD_FACTOR - 1)) begin
+                  iter_phase_q <= PH_STATE_NORM;
+                  sub_q        <= '0;
+                end else begin
+                  sub_q <= '0;
+                  m_q   <= m_q + SLICE_W'(1);
                 end
-              end else if (sub_q == SUB_W'(READ_PHASES + 5)) begin
-                sub_q <= '0;
-                m_q   <= m_q + SLICE_W'(1);
               end else begin
                 sub_q <= sub_q + SUB_W'(1);
+              end
+            end
+
+            PH_STATE_NORM: begin
+              curr_iter_q  <= curr_iter_q + 64'd1;
+              iter_done_q  <= 1'b1;
+              iter_phase_q <= PH_STATE_DIST;
+              m_q          <= '0;
+              sub_q        <= '0;
+
+              if ((curr_iter_q + 64'd1) >= target_iter) begin
+                fsm_state_q <= STATE_DONE;
+              end else if (pause_req || ((chkpt_interval != 64'd0) && (chkpt_rem_q <= 64'd1))) begin
+                fsm_state_q <= STATE_PAUSED;
+                chkpt_rem_q <= chkpt_interval;
+              end else if (chkpt_interval != 64'd0) begin
+                chkpt_rem_q <= chkpt_rem_q - 64'd1;
               end
             end
 

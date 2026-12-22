@@ -70,7 +70,7 @@ module csail2019_ocl_regs #(
 
   import csail2019_pkg::*;
 
-  localparam int CYC_PER_ITER = (FOLD_FACTOR * (READ_PHASES + 6)) + 5;
+  localparam int CYC_PER_ITER = (FOLD_FACTOR * (READ_PHASES + 7)) + 8;
 
   localparam logic [9:0] REG_CTRL           = 10'h000; // 0x0000
   localparam logic [9:0] REG_STATUS         = 10'h001; // 0x0004
@@ -114,8 +114,9 @@ module csail2019_ocl_regs #(
   logic [31:0] wr_data_q;
   logic [3:0]  wr_strb_q;
 
-  // AXI4-Lite read channel state (registered-ready + 1-cycle execute stage)
+  // AXI4-Lite read channel state (registered-ready + 2-cycle execute stage for pipelined state readback)
   logic        rd_exec_q;
+  logic        rd_exec_d_q;
   logic        rvalid_q;
   logic [9:0]  rd_addr_q;
   logic [31:0] rdata_q;
@@ -135,6 +136,19 @@ module csail2019_ocl_regs #(
   logic [ADDR_W-1:0]     tbl_addr_q;
   logic [WORD_IDX_W-1:0] tbl_word_idx_q;
   logic [31:0]           tbl_wdata_q;
+
+  // Registered core write-strobe outputs (breaks u_ocl_regs -> cross-SLR write paths)
+  logic                  core_state_wr_en_q;
+  logic [LIMB_IDX_W-1:0] core_state_wr_idx_q;
+  logic [LIMB_BITS-1:0]  core_state_wr_data_q;
+  logic                  core_tbl_wr_en_q;
+  logic [TBL_SEL_W-1:0]  core_tbl_wr_sel_q;
+  logic [ADDR_W-1:0]     core_tbl_wr_addr_q;
+  logic [WORD_IDX_W-1:0] core_tbl_wr_word_idx_q;
+  logic [31:0]           core_tbl_wr_data_q;
+  logic                  core_state_wr_en_next;
+  logic                  core_tbl_wr_en_next;
+  logic [31:0]           core_tbl_wr_data_next;
 
   logic aw_hs;
   logic w_hs;
@@ -183,7 +197,7 @@ module csail2019_ocl_regs #(
   assign s_axi_bvalid  = bvalid_q;
   assign s_axi_bresp   = 2'b00;
 
-  assign s_axi_arready = !rd_exec_q && !rvalid_q;
+  assign s_axi_arready = !rd_exec_q && !rd_exec_d_q && !rvalid_q;
   assign s_axi_rvalid  = rvalid_q;
   assign s_axi_rdata   = rdata_q;
   assign s_axi_rresp   = 2'b00;
@@ -204,32 +218,37 @@ module csail2019_ocl_regs #(
   // Drive state read index directly from captured rd_addr_q for clean registered readback
   assign core_state_rd_idx = (rd_addr_q[7:0] < 8'(NUM_LIMBS)) ? rd_addr_q[LIMB_IDX_W-1:0] : '0;
 
+  // Drive core write outputs from registered *_q stage.
+  assign core_state_wr_en     = core_state_wr_en_q;
+  assign core_state_wr_idx    = core_state_wr_idx_q;
+  assign core_state_wr_data   = core_state_wr_data_q;
+  assign core_tbl_wr_en       = core_tbl_wr_en_q;
+  assign core_tbl_wr_sel      = core_tbl_wr_sel_q;
+  assign core_tbl_wr_addr     = core_tbl_wr_addr_q;
+  assign core_tbl_wr_word_idx = core_tbl_wr_word_idx_q;
+  assign core_tbl_wr_data     = core_tbl_wr_data_q;
+
   // Combinational core write-strobe decode from registered wr_exec_q stage.
-  // Core control pulses (start/resume/soft_reset) are registered separately.
+  // Core control pulses (start/resume/soft_reset) and write buses are registered separately.
   always_comb begin
-    core_state_wr_en     = 1'b0;
-    core_state_wr_idx    = wr_addr_q[LIMB_IDX_W-1:0];
-    core_state_wr_data   = wr_data_q[LIMB_BITS-1:0];
-    core_tbl_wr_en       = 1'b0;
-    core_tbl_wr_sel      = tbl_sel_q;
-    core_tbl_wr_addr     = tbl_addr_q;
-    core_tbl_wr_word_idx = tbl_word_idx_q;
-    core_tbl_wr_data     = tbl_wdata_q;
+    core_state_wr_en_next = 1'b0;
+    core_tbl_wr_en_next   = 1'b0;
+    core_tbl_wr_data_next = tbl_wdata_q;
 
     if (wr_exec_q) begin
       if (wr_addr_q == REG_TABLE_WDATA) begin
         if (!TABLE_ROM_MODE && (core_state == STATE_IDLE) && auto_inc_en_q && (|wr_strb_q)) begin
-          core_tbl_wr_en   = 1'b1;
-          core_tbl_wr_data = tbl_wdata_next;
+          core_tbl_wr_en_next   = 1'b1;
+          core_tbl_wr_data_next = tbl_wdata_next;
         end
       end else if (wr_addr_q == REG_TABLE_CMD) begin
         if (!TABLE_ROM_MODE && (core_state == STATE_IDLE) && wr_strb_q[0] && wr_data_q[0]) begin
-          core_tbl_wr_en   = 1'b1;
-          core_tbl_wr_data = tbl_wdata_q;
+          core_tbl_wr_en_next   = 1'b1;
+          core_tbl_wr_data_next = tbl_wdata_q;
         end
       end else if (wr_addr_q[9:8] == 2'b01) begin
         if ((core_state == STATE_IDLE) && (wr_addr_q[7:0] < 8'(NUM_LIMBS)) && (|wr_strb_q)) begin
-          core_state_wr_en = 1'b1;
+          core_state_wr_en_next = 1'b1;
         end
       end
     end
@@ -274,6 +293,7 @@ module csail2019_ocl_regs #(
       wr_data_q                <= 32'd0;
       wr_strb_q                <= 4'd0;
       rd_exec_q                <= 1'b0;
+      rd_exec_d_q              <= 1'b0;
       rvalid_q                 <= 1'b0;
       rd_addr_q                <= 10'd0;
       rdata_q                  <= 32'd0;
@@ -291,10 +311,26 @@ module csail2019_ocl_regs #(
       tbl_addr_q               <= '0;
       tbl_word_idx_q           <= '0;
       tbl_wdata_q              <= 32'd0;
+      core_state_wr_en_q       <= 1'b0;
+      core_state_wr_idx_q      <= '0;
+      core_state_wr_data_q     <= '0;
+      core_tbl_wr_en_q         <= 1'b0;
+      core_tbl_wr_sel_q        <= '0;
+      core_tbl_wr_addr_q       <= '0;
+      core_tbl_wr_word_idx_q   <= '0;
+      core_tbl_wr_data_q       <= 32'd0;
     end else begin
-      core_start_q      <= 1'b0;
-      core_resume_q     <= 1'b0;
-      core_soft_reset_q <= 1'b0;
+      core_start_q           <= 1'b0;
+      core_resume_q          <= 1'b0;
+      core_soft_reset_q      <= 1'b0;
+      core_state_wr_en_q     <= core_state_wr_en_next;
+      core_state_wr_idx_q    <= wr_addr_q[LIMB_IDX_W-1:0];
+      core_state_wr_data_q   <= wr_data_q[LIMB_BITS-1:0];
+      core_tbl_wr_en_q       <= core_tbl_wr_en_next;
+      core_tbl_wr_sel_q      <= tbl_sel_q;
+      core_tbl_wr_addr_q     <= tbl_addr_q;
+      core_tbl_wr_word_idx_q <= tbl_word_idx_q;
+      core_tbl_wr_data_q     <= core_tbl_wr_data_next;
       // Write AXI-Lite capture -> execute -> bvalid FSM
       if (aw_hs) begin
         wr_addr_q <= s_axi_awaddr[11:2];
@@ -324,14 +360,17 @@ module csail2019_ocl_regs #(
         end
       end
 
-      // Read AXI-Lite capture -> execute -> rvalid FSM
+      // Read AXI-Lite capture -> execute (core state_rd_data pipeline) -> rvalid FSM
       if (ar_hs) begin
         rd_addr_q <= s_axi_araddr[11:2];
         rd_exec_q <= 1'b1;
       end else if (rd_exec_q) begin
-        rd_exec_q <= 1'b0;
-        rvalid_q  <= 1'b1;
-        rdata_q   <= rd_mux_data;
+        rd_exec_q   <= 1'b0;
+        rd_exec_d_q <= 1'b1;
+      end else if (rd_exec_d_q) begin
+        rd_exec_d_q <= 1'b0;
+        rvalid_q    <= 1'b1;
+        rdata_q     <= rd_mux_data;
         if (rd_addr_q == REG_CURR_ITER_LO) begin
           curr_iter_hi_shadow_q    <= core_curr_iter[63:32];
           curr_iter_shadow_valid_q <= 1'b1;

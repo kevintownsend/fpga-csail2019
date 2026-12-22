@@ -83,7 +83,7 @@ jobs:
           done
           verilator --lint-only -Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL \
             -DCSAIL_MOD_BITS=3072 -DCSAIL_FOLD_FACTOR=6 -DCSAIL_TABLE_CHUNK_W=9 \
-            -DCSAIL_READ_PHASES=3 -DCSAIL_TABLE_ROM_MODE=0 \
+            -DCSAIL_READ_PHASES=4 -DCSAIL_TABLE_ROM_MODE=0 \
             +incdir+aws/cl_csail2019/design +incdir+aws/cl_csail2019/verif/stubs \
             --top-module cl_csail2019 \
             "${CL_RTL[@]}"

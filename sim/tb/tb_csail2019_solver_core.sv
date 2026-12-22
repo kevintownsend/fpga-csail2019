@@ -56,7 +56,7 @@ module tb_csail2019_solver_core;
   localparam int WORDS_PER_ENTRY = (MOD_BITS + 31) / 32;
   localparam int WORD_IDX_W      = clog2_safe(WORDS_PER_ENTRY);
   localparam int LIMB_IDX_W      = clog2_safe(NUM_LIMBS);
-  localparam int CYC_PER_ITER    = (FOLD_FACTOR * (READ_PHASES + 6)) + 5;
+  localparam int CYC_PER_ITER    = (FOLD_FACTOR * (READ_PHASES + 7)) + 8;
 
   logic                        clk;
   logic                        rst_n;
@@ -200,7 +200,9 @@ module tb_csail2019_solver_core;
   task automatic check_state_against_exp(input int step_idx);
     begin
       for (int j = 0; j < NUM_LIMBS; j = j + 1) begin
+        @(negedge clk);
         state_rd_idx = LIMB_IDX_W'(j);
+        @(posedge clk);
         #1;
         if (state_rd_data !== exp_mem[((step_idx - 1) * NUM_LIMBS) + j]) begin
           $display(
@@ -373,7 +375,9 @@ module tb_csail2019_solver_core;
       #1;
     end
     for (int j = 0; j < NUM_LIMBS; j = j + 1) begin
+      @(negedge clk);
       state_rd_idx = LIMB_IDX_W'(j);
+      @(posedge clk);
       #1;
       if (state_rd_data !== adv_mem[j]) begin
         $display("ERROR adversarial limb=%0d: got 0x%05x expected 0x%05x",
