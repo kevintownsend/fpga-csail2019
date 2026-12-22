@@ -124,15 +124,15 @@ export PATH="$HOME/.local/bin:$PATH"
    just f2-build-dry-run
    ```
 
-   *(If you skipped installing `just`, run `./aws/cl_csail2019/build/scripts/build_f2_afi.sh --mode small_shell --flow BuildAll --place SSI_SpreadLogic_high --phy-opt AggressiveExplore --route Explore --dry-run`.)*
+   *(If you skipped installing `just`, run `./aws/cl_csail2019/build/scripts/build_f2_afi.sh --mode small_shell --flow BuildAll --place SSI_SpreadSLLs --phy-opt Explore --route Explore --dry-run`.)*
 
 ---
 
 ## Step 4: Build the Encrypted Small Shell DCP (`.Developer_CL.tar`)
 
-1. **Review build defines** in [`cl_csail2019_defines.vh`](../aws/cl_csail2019/design/cl_csail2019_defines.vh) and PCI IDs in [`cl_id_defines.vh`](../aws/cl_csail2019/design/cl_id_defines.vh) (`CSAIL_MOD_BITS=3072`, `CSAIL_FOLD_FACTOR=6`, `CSAIL_READ_PHASES=2`, `CSAIL_TABLE_ROM_MODE=1'b0` by default).
+1. **Review build defines** in [`cl_csail2019_defines.vh`](../aws/cl_csail2019/design/cl_csail2019_defines.vh) and PCI IDs in [`cl_id_defines.vh`](../aws/cl_csail2019/design/cl_id_defines.vh) (`CSAIL_MOD_BITS=3072`, `CSAIL_FOLD_FACTOR=6`, `CSAIL_READ_PHASES=4`, `CSAIL_TABLE_ROM_MODE=1'b0`, `CSAIL_USE_CORE_MMCM=1`, `CSAIL_CLK_CFG_ID=4'd1` → `200.0 MHz` self-locking `clk_core` derived from `clk_hbm_ref`, `CYC_PER_ITER=74`, `387 URAM288`). No runtime `AWS_CLK_GEN` / `fpga_clkgen` initialization is required on `f2.6xlarge`.
 
-2. **Run the production Small Shell DCP build** (loads Vivado if needed, `pushd`s into `~/aws-fpga` to source `hdk_setup.sh`, and runs `aws_build_dcp_from_cl.py -c cl_csail2019 -m small_shell -f BuildAll -p SSI_SpreadLogic_high -o AggressiveExplore -r Explore`):
+2. **Run the production Small Shell DCP build** (loads Vivado if needed, `pushd`s into `~/aws-fpga` to source `hdk_setup.sh`, and runs `aws_build_dcp_from_cl.py -c cl_csail2019 -m small_shell -f BuildAll -p SSI_SpreadSLLs -o Explore -r Explore`):
 
    ```bash
    just f2-build-dcp
@@ -140,16 +140,17 @@ export PATH="$HOME/.local/bin:$PATH"
 
    *Alternative options:*
    - For faster unencrypted debug builds inside the HDK: `just f2-build-dcp-debug`
-   - To tune Vivado implementation directives: `just place=Explore phy_opt=AggressiveExplore route=AggressiveExplore f2-build-dcp` (or override `flow=SynthCL` / `flow=ImplCL`)
+   - To tune Vivado implementation directives: `just place=SSI_SpreadLogic_high phy_opt=AggressiveExplore route=AggressiveExplore f2-build-dcp` (or override `flow=SynthCL` / `flow=ImplCL`)
    - Without `just`:
 
      ```bash
      # Load Vivado if not already on PATH (Developer AMI module environment)
      [ -f /etc/profile.d/default_module.sh ] && source /etc/profile.d/default_module.sh
+     # IMPORTANT: always source hdk_setup.sh from inside ~/aws-fpga before cd'ing back
      pushd ~/aws-fpga >/dev/null && source ./hdk_setup.sh && popd >/dev/null
      ./aws/cl_csail2019/build/scripts/build_f2_afi.sh \
        --mode small_shell --flow BuildAll \
-       --place SSI_SpreadLogic_high --phy-opt AggressiveExplore --route Explore
+       --place SSI_SpreadSLLs --phy-opt Explore --route Explore
      ```
 
 3. **Inspect build logs, timing/utilization reports, and the output tarball:**
@@ -212,5 +213,5 @@ You are now ready to launch an `f2.6xlarge` instance, load your recorded `AGFI_I
 | Vivado killed (`Exit 137` / `SIGKILL`) during `place_design` or `route_design` | Insufficient host RAM | Use `r6i.4xlarge` (128 GiB) or `r6i.8xlarge` (256 GiB) rather than <=32 GiB instances |
 | `ERROR: Neither AWS_FPGA_REPO_DIR nor HDK_DIR is set` / `HDK_SHELL_DIR` unset | `hdk_setup.sh` not sourced from inside `~/aws-fpga`, or stale `/etc/profile.d/aws-f2.sh` default | Run `pushd ~/aws-fpga && source ./hdk_setup.sh && popd` (handled automatically by `just aws_fpga_dir=/path/to/aws-fpga f2-build-dcp`) |
 | `ERROR: [Vivado 12-3330] encrypt 1735: Failed to encrypt` | Missing/mismatched IEEE 1735 encryption license or keyfile | Re-source `hdk_setup.sh`, confirm AWS Developer AMI Vivado license, or test with `just f2-build-dcp-debug` (`--no-encrypt`) |
-| Post-route `WNS < 0` on 3072-bit `clk_main_a0` (250 MHz) | Cross-SLR routing / congestion between `squarer_slice` and `horner_reducer` | Re-run with alternate directives (e.g., `just place=AltSpreadLogic_high route=AggressiveExplore f2-build-dcp`), or tune SLR-crossing registers in `rtl/core/` |
+| Post-route `WNS < 0` on 3072-bit `clk_core` (200 MHz) or `clk_main_a0` (250 MHz) | Cross-SLR routing / congestion between `squarer_slice` and `horner_reducer` | Keep `CSAIL_USE_CORE_MMCM=1` (200 MHz `clk_core`; Run 10 proved 214.7 MHz), or try `just place=SSI_SpreadLogic_high phy_opt=AggressiveExplore route=AggressiveExplore f2-build-dcp` |
 | `create-fpga-image` fails with S3 access denied | Missing IAM permissions or S3 bucket in a different region | Ensure EC2 role/credentials allow S3 read/write and S3 bucket is in `${AWS_REGION}` |

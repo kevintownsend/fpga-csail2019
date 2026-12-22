@@ -95,9 +95,129 @@ module cl_csail2019 #(
     sh_cl_status_vdip
   };
 
-  // NOTE: Currently runs both OCL and the solver core on clk_main_a0 (250 MHz).
-  // When inserting AWS_CLK_GEN for a dedicated clk_core domain, place CDC bridges
-  // between csail2019_ocl_regs (clk_main_a0) and csail2019_solver_core (clk_core).
+  // Clocking & OCL-to-core integration:
+  // When CSAIL_USE_CORE_MMCM=1 (default), derives 200.0 MHz clk_core from the
+  // shell's fixed 100 MHz clk_hbm_ref and bridges BAR0 OCL AXI4-Lite across domains.
+  // When CSAIL_USE_CORE_MMCM=0, runs directly on clk_main_a0 (250 MHz).
+  logic        core_clk;
+  logic        core_rst_n;
+  logic        core_axi_awvalid;
+  logic [31:0] core_axi_awaddr;
+  logic        core_axi_awready;
+  logic        core_axi_wvalid;
+  logic [31:0] core_axi_wdata;
+  logic [3:0]  core_axi_wstrb;
+  logic        core_axi_wready;
+  logic        core_axi_bvalid;
+  logic [1:0]  core_axi_bresp;
+  logic        core_axi_bready;
+  logic        core_axi_arvalid;
+  logic [31:0] core_axi_araddr;
+  logic        core_axi_arready;
+  logic        core_axi_rvalid;
+  logic [31:0] core_axi_rdata;
+  logic [1:0]  core_axi_rresp;
+  logic        core_axi_rready;
+  logic [15:0] status_vled_core;
+
+  generate
+    if (`CSAIL_USE_CORE_MMCM != 0) begin : gen_core_mmcm
+      logic core_mmcm_locked;
+      logic _unused_mmcm_locked;
+      assign _unused_mmcm_locked = core_mmcm_locked;
+
+      cl_core_clk_gen #(
+          .CLKIN_PERIOD (10.000),
+          .MMCM_MULT    (`CSAIL_CORE_MMCM_MULT),
+          .MMCM_DIV     (`CSAIL_CORE_MMCM_DIV)
+      ) u_clk_core_gen (
+          .clk_in          (clk_hbm_ref),
+          .clk_bypass      (clk_main_a0),
+          .rst_main_n_sync (rst_main_n),
+          .clk_core        (core_clk),
+          .rst_core_n      (core_rst_n),
+          .locked          (core_mmcm_locked)
+      );
+
+      (* keep_hierarchy = "yes" *) axi_lite_cdc_bridge u_ocl_cdc (
+          .s_clk         (clk_main_a0),
+          .s_rst_n       (rst_main_n_sync),
+          .s_axi_awvalid (ocl_cl_awvalid),
+          .s_axi_awaddr  (ocl_cl_awaddr),
+          .s_axi_awready (cl_ocl_awready),
+          .s_axi_wvalid  (ocl_cl_wvalid),
+          .s_axi_wdata   (ocl_cl_wdata),
+          .s_axi_wstrb   (ocl_cl_wstrb),
+          .s_axi_wready  (cl_ocl_wready),
+          .s_axi_bvalid  (cl_ocl_bvalid),
+          .s_axi_bresp   (cl_ocl_bresp),
+          .s_axi_bready  (ocl_cl_bready),
+          .s_axi_arvalid (ocl_cl_arvalid),
+          .s_axi_araddr  (ocl_cl_araddr),
+          .s_axi_arready (cl_ocl_arready),
+          .s_axi_rvalid  (cl_ocl_rvalid),
+          .s_axi_rdata   (cl_ocl_rdata),
+          .s_axi_rresp   (cl_ocl_rresp),
+          .s_axi_rready  (ocl_cl_rready),
+          .m_clk         (core_clk),
+          .m_rst_n       (core_rst_n),
+          .m_axi_awvalid (core_axi_awvalid),
+          .m_axi_awaddr  (core_axi_awaddr),
+          .m_axi_awready (core_axi_awready),
+          .m_axi_wvalid  (core_axi_wvalid),
+          .m_axi_wdata   (core_axi_wdata),
+          .m_axi_wstrb   (core_axi_wstrb),
+          .m_axi_wready  (core_axi_wready),
+          .m_axi_bvalid  (core_axi_bvalid),
+          .m_axi_bresp   (core_axi_bresp),
+          .m_axi_bready  (core_axi_bready),
+          .m_axi_arvalid (core_axi_arvalid),
+          .m_axi_araddr  (core_axi_araddr),
+          .m_axi_arready (core_axi_arready),
+          .m_axi_rvalid  (core_axi_rvalid),
+          .m_axi_rdata   (core_axi_rdata),
+          .m_axi_rresp   (core_axi_rresp),
+          .m_axi_rready  (core_axi_rready)
+      );
+
+      (* async_reg = "true", shreg_extract = "no" *) logic [15:0] vled_sync0_q;
+      (* async_reg = "true", shreg_extract = "no" *) logic [15:0] vled_sync1_q;
+
+      always_ff @(posedge clk_main_a0) begin
+        if (!rst_main_n_sync) begin
+          vled_sync0_q <= 16'b0;
+          vled_sync1_q <= 16'b0;
+        end else begin
+          vled_sync0_q <= status_vled_core;
+          vled_sync1_q <= vled_sync0_q;
+        end
+      end
+
+      assign cl_sh_status_vled = vled_sync1_q;
+    end else begin : gen_direct_main_clk
+      assign core_clk         = clk_main_a0;
+      assign core_rst_n       = rst_main_n_sync;
+      assign core_axi_awvalid = ocl_cl_awvalid;
+      assign core_axi_awaddr  = ocl_cl_awaddr;
+      assign cl_ocl_awready   = core_axi_awready;
+      assign core_axi_wvalid  = ocl_cl_wvalid;
+      assign core_axi_wdata   = ocl_cl_wdata;
+      assign core_axi_wstrb   = ocl_cl_wstrb;
+      assign cl_ocl_wready    = core_axi_wready;
+      assign cl_ocl_bvalid    = core_axi_bvalid;
+      assign cl_ocl_bresp     = core_axi_bresp;
+      assign core_axi_bready  = ocl_cl_bready;
+      assign core_axi_arvalid = ocl_cl_arvalid;
+      assign core_axi_araddr  = ocl_cl_araddr;
+      assign cl_ocl_arready   = core_axi_arready;
+      assign cl_ocl_rvalid    = core_axi_rvalid;
+      assign cl_ocl_rdata     = core_axi_rdata;
+      assign cl_ocl_rresp     = core_axi_rresp;
+      assign core_axi_rready  = ocl_cl_rready;
+      assign cl_sh_status_vled = status_vled_core;
+    end
+  endgenerate
+
   csail2019_ocl_top #(
       .MOD_BITS       (`CSAIL_MOD_BITS),
       .LIMB_W         (`CSAIL_LIMB_W),
@@ -109,26 +229,26 @@ module cl_csail2019 #(
       .MEM_DIR        (`CSAIL_MEM_DIR),
       .CLK_CFG_ID     (`CSAIL_CLK_CFG_ID)
   ) u_ocl_top (
-      .clk           (clk_main_a0),
-      .rst_n         (rst_main_n_sync),
-      .s_axi_awvalid (ocl_cl_awvalid),
-      .s_axi_awaddr  (ocl_cl_awaddr),
-      .s_axi_awready (cl_ocl_awready),
-      .s_axi_wvalid  (ocl_cl_wvalid),
-      .s_axi_wdata   (ocl_cl_wdata),
-      .s_axi_wstrb   (ocl_cl_wstrb),
-      .s_axi_wready  (cl_ocl_wready),
-      .s_axi_bvalid  (cl_ocl_bvalid),
-      .s_axi_bresp   (cl_ocl_bresp),
-      .s_axi_bready  (ocl_cl_bready),
-      .s_axi_arvalid (ocl_cl_arvalid),
-      .s_axi_araddr  (ocl_cl_araddr),
-      .s_axi_arready (cl_ocl_arready),
-      .s_axi_rvalid  (cl_ocl_rvalid),
-      .s_axi_rdata   (cl_ocl_rdata),
-      .s_axi_rresp   (cl_ocl_rresp),
-      .s_axi_rready  (ocl_cl_rready),
-      .status_vled   (cl_sh_status_vled)
+      .clk           (core_clk),
+      .rst_n         (core_rst_n),
+      .s_axi_awvalid (core_axi_awvalid),
+      .s_axi_awaddr  (core_axi_awaddr),
+      .s_axi_awready (core_axi_awready),
+      .s_axi_wvalid  (core_axi_wvalid),
+      .s_axi_wdata   (core_axi_wdata),
+      .s_axi_wstrb   (core_axi_wstrb),
+      .s_axi_wready  (core_axi_wready),
+      .s_axi_bvalid  (core_axi_bvalid),
+      .s_axi_bresp   (core_axi_bresp),
+      .s_axi_bready  (core_axi_bready),
+      .s_axi_arvalid (core_axi_arvalid),
+      .s_axi_araddr  (core_axi_araddr),
+      .s_axi_arready (core_axi_arready),
+      .s_axi_rvalid  (core_axi_rvalid),
+      .s_axi_rdata   (core_axi_rdata),
+      .s_axi_rresp   (core_axi_rresp),
+      .s_axi_rready  (core_axi_rready),
+      .status_vled   (status_vled_core)
   );
 
 endmodule

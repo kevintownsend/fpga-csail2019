@@ -1,6 +1,7 @@
 // Standalone simulation/lint stub matching AWS F2 HDK cl_ports.vh interface subset.
 // Production AWS HDK builds use $HDK_DIR/common/shell_stable/design/interfaces/cl_ports.vh.
     input  logic        clk_main_a0,
+    input  logic        clk_hbm_ref,
     input  logic        rst_main_n,
 
     output logic [31:0] cl_sh_status0,

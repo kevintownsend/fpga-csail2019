@@ -67,6 +67,8 @@ jobs:
             "${CORE_RTL[@]}"
             aws/cl_csail2019/design/csail2019_ocl_regs.sv
             aws/cl_csail2019/design/csail2019_ocl_top.sv
+            aws/cl_csail2019/design/axi_lite_cdc_bridge.sv
+            aws/cl_csail2019/design/cl_core_clk_gen.sv
             aws/cl_csail2019/design/cl_csail2019.sv
           )
           verilator --lint-only -Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM \
@@ -74,16 +76,19 @@ jobs:
             --top-module csail2019_solver_core \
             "${CORE_RTL[@]}"
           for rom_mode in 0 1; do
-            verilator --lint-only -Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL \
-              -DCSAIL_MOD_BITS=128 -DCSAIL_FOLD_FACTOR=4 -DCSAIL_TABLE_CHUNK_W=8 \
-              -DCSAIL_READ_PHASES=1 -DCSAIL_TABLE_ROM_MODE="${rom_mode}" \
-              +incdir+aws/cl_csail2019/design +incdir+aws/cl_csail2019/verif/stubs \
-              --top-module cl_csail2019 \
-              "${CL_RTL[@]}"
+            for use_mmcm in 0 1; do
+              verilator --lint-only -Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL \
+                -DCSAIL_MOD_BITS=128 -DCSAIL_FOLD_FACTOR=4 -DCSAIL_TABLE_CHUNK_W=8 \
+                -DCSAIL_READ_PHASES=1 -DCSAIL_TABLE_ROM_MODE="${rom_mode}" \
+                -DCSAIL_USE_CORE_MMCM="${use_mmcm}" \
+                +incdir+aws/cl_csail2019/design +incdir+aws/cl_csail2019/verif/stubs \
+                --top-module cl_csail2019 \
+                "${CL_RTL[@]}"
+            done
           done
           verilator --lint-only -Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL \
             -DCSAIL_MOD_BITS=3072 -DCSAIL_FOLD_FACTOR=6 -DCSAIL_TABLE_CHUNK_W=9 \
-            -DCSAIL_READ_PHASES=4 -DCSAIL_TABLE_ROM_MODE=0 \
+            -DCSAIL_READ_PHASES=4 -DCSAIL_TABLE_ROM_MODE=0 -DCSAIL_USE_CORE_MMCM=1 \
             +incdir+aws/cl_csail2019/design +incdir+aws/cl_csail2019/verif/stubs \
             --top-module cl_csail2019 \
             "${CL_RTL[@]}"
@@ -196,3 +201,36 @@ jobs:
             --rom-mode "${{ matrix.rom_mode }}" \
             --read-phases "${{ matrix.read_phases }}" \
             --lint-cl
+
+  rtl-sim-cdc:
+    name: RTL Sim Async CDC Bridge (250 MHz <-> 200 MHz)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Verilator and C++ toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends verilator g++ make
+
+      - name: Run async AXI4-Lite CDC bridge Verilator simulation
+        run: |
+          mkdir -p work/cdc_sim_verilator
+          verilator --binary --timing -Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL \
+            --top-module tb_axi_lite_cdc_bridge \
+            --Mdir work/cdc_sim_verilator/obj_dir \
+            -o sim_bin \
+            rtl/include/csail2019_pkg.sv \
+            rtl/primitives/limb_mul_dsp48.sv \
+            rtl/primitives/col_compressor.sv \
+            rtl/primitives/tdp_ram_slice.sv \
+            rtl/primitives/reduction_table_bank.sv \
+            rtl/core/squarer_slice.sv \
+            rtl/core/horner_reducer.sv \
+            rtl/core/csail2019_solver_core.sv \
+            aws/cl_csail2019/design/csail2019_ocl_regs.sv \
+            aws/cl_csail2019/design/csail2019_ocl_top.sv \
+            aws/cl_csail2019/design/axi_lite_cdc_bridge.sv \
+            aws/cl_csail2019/verif/tb/tb_axi_lite_cdc_bridge.sv
+          work/cdc_sim_verilator/obj_dir/sim_bin
