@@ -8,6 +8,7 @@
 *.xsa
 .Xil/
 vivado*.backup.*
+vivado_featurestore.json
 *.cache/
 *.hw/
 *.ip_user_files/
