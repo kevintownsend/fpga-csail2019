@@ -1,6 +1,6 @@
 # Architecture Specification
 
-> **Status:** v1.1 Timing-Closed 200 MHz Target Architecture — Core RTL, self-locking 200 MHz `clk_core` MMCM + async AXI4-Lite CDC bridge, AWS F2 Small Shell wrapper, C11/Python runtime, and verification suites are implemented and verified locally. Locked 3072-bit production defaults in [`cl_csail2019_defines.vh`](../aws/cl_csail2019/design/cl_csail2019_defines.vh): `MOD_BITS=3072`, `FOLD_FACTOR=6`, `TABLE_CHUNK_W=9`, `READ_PHASES=4`, `TABLE_ROM_MODE=0`, **`CYC_PER_ITER=74`**, `CSAIL_USE_CORE_MMCM=1`, **`CLK_CFG_ID=1` (200.0 MHz `clk_core`, `2.70M sq/s`)** (`3,121 DSP48E2`, `387 URAM288`). Run 10 on AWS EC2 F2 Small Shell (`XCVU47P`) proved **`214.7 MHz` effective $F_{\max}$** (`WNS=-0.657 ns @ 250 MHz`, `WHS=+0.008 ns`).
+> **Status:** v1.1 200 MHz Target Architecture (200 MHz timing **not yet closed**; see Section 6) — Core RTL, self-locking 200 MHz `clk_core` MMCM + async AXI4-Lite CDC bridge, AWS F2 Small Shell wrapper, C11/Python runtime, and verification suites are implemented and verified locally. Locked 3072-bit production defaults in [`cl_csail2019_defines.vh`](../aws/cl_csail2019/design/cl_csail2019_defines.vh): `MOD_BITS=3072`, `FOLD_FACTOR=6`, `TABLE_CHUNK_W=9`, `READ_PHASES=4`, `TABLE_ROM_MODE=0`, **`CYC_PER_ITER=74`**, `CSAIL_USE_CORE_MMCM=1`, **`CLK_CFG_ID=1` (200.0 MHz `clk_core`, `2.70M sq/s`)** (`3,121 DSP48E2`, `387 URAM288`). Run 10 on AWS EC2 F2 Small Shell (`XCVU47P`) proved **`214.7 MHz` effective $F_{\max}$** (`WNS=-0.657 ns @ 250 MHz`, `WHS=+0.008 ns`).
 
 ## 1. Problem Specification
 
@@ -118,10 +118,11 @@ To prevent 3,281-bit operand broadcast across SLRs and keep combinational adder 
   2. **Stage 1 (`en_s1_slr*_q`):** `DSP48E2` multiply → `PREG` output register.
   3. **Stage 2 (`en_s2_slr*_q`):** Stage 1 of 2-stage [`col_compressor.sv`](../rtl/primitives/col_compressor.sv) (`PIPE_STAGES = 2`, `16 → 4 → 1`).
   4. **Stage 3 (`en_s3_slr*_q`):** Stage 2 of `col_compressor` (`4 → 1`).
+     Both compressor stages are free-running (no clock enables): results are sampled on the fixed schedule, so gating them only added thousands of `CE` loads.
   5. **Stage 4–5:** Final sum → 3-digit `(a, b, d)` split → local neighbor sum (`lo_next`/`hi_next`) → registered `hi_limbs_q`/`lo_limbs_q`.
 - **Multi-phase Horner reducer ([`horner_reducer.sv`](../rtl/core/horner_reducer.sv)):** On reduction step $m$, `vp_m` routes through an `SLR1` hub (`vp_prep` → `vp_dist`) and indexes the 9 TDP `URAM288` banks over `READ_PHASES = 4` cycles:
-  `rd_en` → `oreg_en` → `sum_s1_en` (Stage 1 of 2-stage `u_col_sum`, `10 → 4 → 1`, cutting `URAM → grp1_sum_q` from `7–8` to `3` logic levels) → `sum_s2_en` (Stage 2 `4 → 1`) → `acc_sum_en` (`partial_col_q` accumulation) → `acc_norm_en` (1-limb local carry normalization into `acc_q`).
-- **Pure FF-to-FF state handoff (`PH_STATE_NORM` + `PH_STATE_DIST`):** `PH_STATE_NORM` captures registered `red_acc_q` into `state_mid_q` in `SLR1`; `PH_STATE_DIST` fans `state_mid_q` out one hop to `state_slr{0,1,2}_q` before squaring resumes.
+  `rd_en` → `oreg_en` → `sum_s1_en` (Stage 1 of 2-stage `u_col_sum`, `10 → 4 → 1`, cutting `URAM → grp1_sum_q` from `7–8` to `3` logic levels) → `sum_s2_en` (Stage 2 `4 → 1`) → `acc_sum_en` (`partial_col_q` accumulation) → `acc_norm_en` (1-limb local carry normalization into `acc_q`). `sum_s1_en`/`sum_s2_en` only time the accumulation; the `u_col_sum` registers themselves are free-running.
+- **Pure FF-to-FF state handoff (`PH_STATE_NORM` + `PH_STATE_DIST`):** `PH_STATE_NORM` captures registered `red_acc_q` into `state_mid_q` in `SLR1` (resetless); `PH_STATE_DIST` fans `state_mid_q` out one hop to `state_slr{0,1,2}_q` before squaring resumes.
 
 Total loop latency per sequential squaring:
 
@@ -199,7 +200,7 @@ All registers are 32-bit word-aligned (`addr[11:2]`). Multi-word 64-bit counters
 | `0x0030` | `TABLE_WORD_IDX` | RW | Limb/word index within the 3072-bit table entry |
 | `0x0034` | `TABLE_WDATA` | RW | Word write data for selected table entry (auto-writes & increments when `TABLE_CMD.AUTO_INC_EN = 1`) |
 | `0x0038` | `TABLE_CMD` | RW | `[0]` Write strobe (W1P), `[1]` Mark tables valid/commit (W1P), `[2]` `AUTO_INC_EN` (RW sticky) |
-| `0x0400`–`0x07FC` | `STATE_LIMB[0..NUM_LIMBS-1]` | RW | `NUM_LIMBS` words (`[LIMB_BITS-1:0]`; `0x0400`–`0x0700` for 193 limbs); RW in `IDLE`, RO in `PAUSED`/`DONE` |
+| `0x0400`–`0x07FC` | `STATE_LIMB[0..NUM_LIMBS-1]` | RW | `NUM_LIMBS` words (`[LIMB_BITS-1:0]`; `0x0400`–`0x0700` for 193 limbs); RW in `IDLE`, RO in `PAUSED`/`DONE`. Undefined after reset until the host writes every limb |
 
 ### 5.3 Host Checkpointing Flow (`sw/`)
 
@@ -215,7 +216,7 @@ All registers are 32-bit word-aligned (`addr[11:2]`). Multi-word 64-bit counters
 2. **Core, OCL & CDC RTL Simulation (`rtl/`, `sim/`, `aws/cl_csail2019/verif/`):** **Done** — Verilator 5.032 and Vivado 2026.2 `xsim` pass (`0` errors, `0` warnings) across `tiny128`/`small256`, `TABLE_ROM_MODE = 0/1`, `READ_PHASES = 1/2/4`, async 250 MHz ↔ 200 MHz CDC (`tb_axi_lite_cdc_bridge`), and `cl_csail2019.sv` lint.
 3. **Host Runtime Software (`sw/` + `aws/cl_csail2019/software/runtime/`):** **Done** — C11 BAR0 runtime library (`MOCK=1` passes under GCC and Clang with `-Wall -Wextra -Werror`) and stdlib-only Python orchestrator (`unittest` pass including `ctypes` FFI and `CLK_CFG_ID` frequency decoding).
 4. **Local Vivado OOC Synthesis & P&R (`xcvu47p-fsvh2892-2-e`):** **Done** — `small256` with `PRESCALED_A` and 2-stage `col_compressor` drops LUTs `-14.6%` (`8,514 → 7,267`) with `WNS = +2.127 ns` (`533.9 MHz`); `cl_csail2019` OOC synth confirms self-locking `MMCME4_ADV` derives `5.000 ns` (`200 MHz`) with `0` user XDC warnings.
-5. **AWS F2 Small Shell 3072-bit Timing Closure Progression (`250 MHz` `clk_main_a0`):**
+5. **AWS F2 Small Shell 3072-bit Timing Closure Progression (Runs 1–10 at `250 MHz` `clk_main_a0`; Run 11 onward at `200 MHz` `clk_core`):**
 
    | Run Tag | Key Architectural / Constraint Change | `post_opt` WNS | `post_place` WNS | `post_phy_opt` WNS | `post_route` WNS | Notes |
    | --- | --- | --- | --- | --- | --- | --- |
@@ -229,5 +230,12 @@ All registers are 32-bit word-aligned (`addr[11:2]`). Multi-word 64-bit counters
    | `2026_12_22-040255` | Run 8 | `-0.153 ns` | `-1.316 ns` | `-1.179 ns` | — | Pre-Run 9 banking tuning |
    | `2026_12_22-084022` | Run 9 (`p=4, 387 URAM, PH_STATE_NORM`) | `-0.153 ns` | `-0.822 ns` | `-0.433 ns` | `-1.479 ns` | `182.5 MHz`, `WHS=+0.010 ns` |
    | `2026_12_22-125905` | Run 10 (`PRESCALED_A`, 2-stage `col_compressor`, `max_fanout`) | **`+0.711 ns` (MET)** | `-0.951 ns` | `-0.879 ns` | **`-0.657 ns`** | **`214.7 MHz` $F_{\max}$**, `WHS=+0.008 ns`, `TNS=-10,800.7 ns`, `45,015/587,865` failing EP (routing-only) |
+   | `2026_12_29-171947` | Run 12 (`200 MHz` `clk_core`, `USER_CLOCK_ROOT=X3Y5`, commit `12473b0`) | `+0.711 ns` (MET) | `+0.523 ns` (MET) | `+0.523 ns` (MET) | **`-0.272 ns`** | `189.7 MHz` $F_{\max}$, `WHS=+0.007 ns`, `TNS=-854.6 ns`, `7,560/593,323` failing EP |
+
+   Run 11 (first `200 MHz` build) also failed; its slack figures were not recorded here.
+
+   **Run 12 failure breakdown (share of TNS):** pipeline enables → `CE` pins `46%`, operand select → `DSP48E2` inputs `24%`, resets `8%`, other `22%`. SLR crossings are only about `5%`. The failing enable and reset paths are almost all pure routing, with router congestion up to level 7.
+
+   **Next (not yet built on F2):** free-running 2-stage `col_compressor` registers and a resetless `state_mid_q`. On `small256` OOC synthesis this cuts flip-flop `CE` loads from `8,198` to `3,498` and reset loads from `4,109` to `3,760`, with LUTs unchanged (`6,939` → `6,947`).
 
 6. **AWS F2 Small Shell 200 MHz DCP / AFI Build & Bring-Up:** **In Progress** — clean 200 MHz `BuildAll` (`CSAIL_USE_CORE_MMCM=1`, companion `CARRY8` pblock anchors, `SSI_SpreadSLLs / Explore / Explore`). See [`playbook_bitfile_creation_on_aws.md`](playbook_bitfile_creation_on_aws.md) for EC2 build/AFI creation and [`playbook_run_on_f2.md`](playbook_run_on_f2.md) for `f2.6xlarge` deployment.

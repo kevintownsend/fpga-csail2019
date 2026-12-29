@@ -431,17 +431,14 @@ module csail2019_solver_core #(
     end
   end
 
-  // SLR1-hub state_mid_q (no soft_reset coupling; uses replicated state_load_slr1_q).
+  // SLR1-hub state_mid_q (uses replicated state_load_slr1_q). Resetless to keep ~3.3K data FFs off
+  // rst_n_slr1_q: contents are undefined after reset until the host writes every STATE_LIMB.
   always_ff @(posedge clk) begin
-    if (!rst_n_slr1_q) begin
-      state_mid_q <= '0;
-    end else begin
-      for (int j = 0; j < NUM_LIMBS; j = j + 1) begin
-        if (state_load_slr1_q[j % 8]) begin
-          state_mid_q[j] <= red_acc_q[j];
-        end else if ((fsm_state_q == STATE_IDLE) && state_wr_en && (state_wr_idx == LIMB_IDX_W'(j))) begin
-          state_mid_q[j] <= state_wr_data;
-        end
+    for (int j = 0; j < NUM_LIMBS; j = j + 1) begin
+      if (state_load_slr1_q[j % 8]) begin
+        state_mid_q[j] <= red_acc_q[j];
+      end else if ((fsm_state_q == STATE_IDLE) && state_wr_en && (state_wr_idx == LIMB_IDX_W'(j))) begin
+        state_mid_q[j] <= state_wr_data;
       end
     end
   end
