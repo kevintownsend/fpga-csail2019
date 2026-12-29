@@ -104,3 +104,7 @@ add_cells_to_pblock [get_pblocks pblock_CL_SLR1] [get_cells -hier -regexp -filte
 
 add_cells_to_pblock [get_pblocks pblock_CL_SLR2] [get_cells -hier -regexp {.*(gen_tile\[(2[1-9]|3[0-9]|4[0-7])\]\.(u_lo_sum|u_hi_sum|gen_mul\[[0-9]+\]\.u_mul)|u_top_mul)$}]
 add_cells_to_pblock [get_pblocks pblock_CL_SLR2] [get_cells -hier -regexp -filter {IS_PRIMITIVE == 1 && REF_NAME =~ "FD.*"} {.*gen_tile\[(2[1-9]|3[0-9]|4[0-7])\]\.(is_(lo|hi)_s[01]_q|p_(lo|hi)_col_q)_reg.*}]
+
+# Center clk_core global clock root in SLR1 so the MMCM placed in SLR0 distributes
+# symmetrically across SLR0/SLR1/SLR2 (reduces Run 11's -0.38 to -0.48 ns skew).
+set_property USER_CLOCK_ROOT X3Y5 [get_nets -of_objects [get_pins -hier -regexp {.*u_clk_core_gen/u_clk_core_bufg/O}]]
