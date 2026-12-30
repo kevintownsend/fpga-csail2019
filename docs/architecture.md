@@ -1,6 +1,6 @@
 # Architecture Specification
 
-> **Status:** v1.1 200 MHz Target Architecture (200 MHz timing **not yet closed**; see Section 6) — Core RTL, self-locking 200 MHz `clk_core` MMCM + async AXI4-Lite CDC bridge, AWS F2 Small Shell wrapper, C11/Python runtime, and verification suites are implemented and verified locally. Locked 3072-bit production defaults in [`cl_csail2019_defines.vh`](../aws/cl_csail2019/design/cl_csail2019_defines.vh): `MOD_BITS=3072`, `FOLD_FACTOR=6`, `TABLE_CHUNK_W=9`, `READ_PHASES=4`, `TABLE_ROM_MODE=0`, **`CYC_PER_ITER=75`**, `CSAIL_USE_CORE_MMCM=1`, **`CLK_CFG_ID=1` (200.0 MHz `clk_core`, `2.67M sq/s`)** (`3,121 DSP48E2`, `387 URAM288`). Run 10 on AWS EC2 F2 Small Shell (`XCVU47P`) proved **`214.7 MHz` effective $F_{\max}$** (`WNS=-0.657 ns @ 250 MHz`, `WHS=+0.008 ns`).
+> **Status:** v1.1 200 MHz Target Architecture (200 MHz timing **closed in Run 14**, not yet run on hardware; see Section 6) — Core RTL, self-locking 200 MHz `clk_core` MMCM + async AXI4-Lite CDC bridge, AWS F2 Small Shell wrapper, C11/Python runtime, and verification suites are implemented and verified locally. Locked 3072-bit production defaults in [`cl_csail2019_defines.vh`](../aws/cl_csail2019/design/cl_csail2019_defines.vh): `MOD_BITS=3072`, `FOLD_FACTOR=6`, `TABLE_CHUNK_W=9`, `READ_PHASES=4`, `TABLE_ROM_MODE=0`, **`CYC_PER_ITER=75`**, `CSAIL_USE_CORE_MMCM=1`, **`CLK_CFG_ID=1` (200.0 MHz `clk_core`, `2.67M sq/s`)** (`3,121 DSP48E2`, `387 URAM288`). Run 10 on AWS EC2 F2 Small Shell (`XCVU47P`) proved **`214.7 MHz` effective $F_{\max}$** (`WNS=-0.657 ns @ 250 MHz`, `WHS=+0.008 ns`); Run 14 met timing at `200 MHz` (`WNS=+0.019 ns`, `WHS=+0.010 ns`).
 
 ## 1. Problem Specification
 
@@ -232,6 +232,7 @@ All registers are 32-bit word-aligned (`addr[11:2]`). Multi-word 64-bit counters
    | `2026_12_22-125905` | Run 10 (`PRESCALED_A`, 2-stage `col_compressor`, `max_fanout`) | **`+0.711 ns` (MET)** | `-0.951 ns` | `-0.879 ns` | **`-0.657 ns`** | **`214.7 MHz` $F_{\max}$**, `WHS=+0.008 ns`, `TNS=-10,800.7 ns`, `45,015/587,865` failing EP (routing-only) |
    | `2026_12_29-171947` | Run 12 (`200 MHz` `clk_core`, `USER_CLOCK_ROOT=X3Y5`, commit `12473b0`) | `+0.711 ns` (MET) | `+0.523 ns` (MET) | `+0.523 ns` (MET) | **`-0.272 ns`** | `189.7 MHz` $F_{\max}$, `WHS=+0.007 ns`, `TNS=-854.6 ns`, `7,560/593,323` failing EP |
    | `2026_12_29-211339` | Run 13 (free-running 2-stage `col_compressor`, resetless `state_mid_q`, commit `d86e87c`) | `+0.711 ns` (MET) | `+0.502 ns` (MET) | `+0.502 ns` (MET) | **`-0.171 ns`** | `193.4 MHz` $F_{\max}$, `WHS=+0.006 ns`, `TNS=-154.4 ns`, `2,477/500,852` failing EP |
+   | `2026_12_30-014322` | Run 14 (2-cycle squarer inputs, fewer clock enables, 75-cycle loop, commit `e29b678`) | `+0.711 ns` (MET) | `+0.501 ns` (MET) | `+0.501 ns` (MET) | **`+0.019 ns` (MET)** | **`200 MHz` closed**, `WHS=+0.010 ns`, `TNS=0`, `0/477,633` failing EP |
 
    Run 11 (first `200 MHz` build) also failed; its slack figures were not recorded here.
 
@@ -239,11 +240,11 @@ All registers are 32-bit word-aligned (`addr[11:2]`). Multi-word 64-bit counters
 
    **Run 13 failure breakdown (share of TNS):** operand select → `DSP48E2` inputs `42%`, remaining enables → `CE` pins `28%`, `state_mid_q` load/write `9%`, `URAM288` pins `4%`, resets `2%`, other `14%`. Router congestion was still level 6 (wiring) and level 7 (timing), as in Run 12.
 
-   **Slower clock on the Run 13 routing:** changing only the `clk_core` MMCM `CLKOUT0` divider from `6.000` to `6.250` (`192.0 MHz`) gives `WNS=+0.037 ns` and `WHS=+0.006 ns` in timing analysis. That checkpoint is packaged as `2026_12_30-011756` (RTL commit `d86e87c`, 74-cycle loop, `2.59M sq/s`). No AFI has been created from it and it has not run on hardware. `CLK_CFG_ID` is compiled in as `1`, so software reports this image as `200 MHz` and overstates its estimated rate by 4%.
+   **Slower clock on the Run 13 routing:** changing only the `clk_core` MMCM `CLKOUT0` divider from `6.000` to `6.250` (`192.0 MHz`) gives `WNS=+0.037 ns` and `WHS=+0.006 ns` in timing analysis. That checkpoint is packaged as `2026_12_30-011756` (RTL commit `d86e87c`, 74-cycle loop, `2.59M sq/s`). Its AFI is `afi-06c2f8405c775da2c` (`agfi-0878cb34e74daa13c`, `us-east-1`). It has not run on hardware. `CLK_CFG_ID` is compiled in as `1`, so software reports this image as `200 MHz` and overstates its estimated rate by 4%.
 
    It was made without a new place and route: open the Run 13 post-route checkpoint, set `CLKOUT0_DIVIDE_F` to `6.250` on `u_clk_core_mmcm`, re-run setup, hold and route checks, write it as `cl_csail2019.<new tag>.post_route.dcp`, then run the HDK's `aws_build_dcp_from_cl.py --package-only` with the new tag.
 
-   **Changes for the next `200 MHz` build (in the RTL, not yet built on F2).** The failure counts are estimates: before the RTL was written, each change was modelled with timing exceptions on the Run 13 routed checkpoint, cumulatively:
+   **Changes made for Run 14.** The failure counts are estimates: before the RTL was written, each change was modelled with timing exceptions on the Run 13 routed checkpoint, cumulatively:
 
    | Change | Cycles per squaring | Failing EP | TNS |
    | --- | --- | --- | --- |
@@ -253,6 +254,8 @@ All registers are 32-bit word-aligned (`addr[11:2]`). Multi-word 64-bit counters
    | Re-register the host `STATE_LIMB` write path, and split `state_load` into 32 copies (not modelled) | 74 | `1,026` | `-55.6 ns` |
    | Add `PH_STATE_SETTLE` so `state_slr*_q` → `DSP48E2` paths get 2 cycles | 75 | `312` | `-19.7 ns` |
 
-   The worst path stays at `-0.170 ns` (`state_mid_q` → `state_slr0_q`) in every row, so closing at `200 MHz` still depends on a new place and route.
+   The model could not show timing closing: its worst path stayed at `-0.170 ns` (`state_mid_q` → `state_slr0_q`) in every row. The new place and route in Run 14 brought that path to `+0.029 ns`.
 
-6. **AWS F2 Small Shell 200 MHz DCP / AFI Build & Bring-Up:** **In Progress** — clean 200 MHz `BuildAll` (`CSAIL_USE_CORE_MMCM=1`, companion `CARRY8` pblock anchors, `SSI_SpreadSLLs / Explore / Explore`). See [`playbook_bitfile_creation_on_aws.md`](playbook_bitfile_creation_on_aws.md) for EC2 build/AFI creation and [`playbook_run_on_f2.md`](playbook_run_on_f2.md) for `f2.6xlarge` deployment.
+   **Run 14 result:** timing is met with `+0.019 ns` of setup slack, so small RTL changes could reopen it. The tightest paths are the table-write commit address into `URAM288`, `slice_m_pre` → `slice_m` replicas, and `state_mid_q` → `state_slr0_q`. The worst router congestion dropped from level 6 to 5 for global wiring; northbound long wires are still at level 7. On the routed design, the 2-cycle exception reaches only the Stage 0 registers.
+
+6. **AWS F2 Small Shell 200 MHz DCP / AFI Build & Bring-Up:** **In Progress** — Run 14 is a clean 200 MHz `BuildAll` that meets timing (`CSAIL_USE_CORE_MMCM=1`, companion `CARRY8` pblock anchors, `SSI_SpreadSLLs / Explore / Explore`). Its AFI was requested as `afi-0be1f3e2b138de01e` (`agfi-0ddd30d12d3c8ac7a`, `us-east-1`). Running on hardware is still to do. See [`playbook_bitfile_creation_on_aws.md`](playbook_bitfile_creation_on_aws.md) for EC2 build/AFI creation and [`playbook_run_on_f2.md`](playbook_run_on_f2.md) for `f2.6xlarge` deployment.

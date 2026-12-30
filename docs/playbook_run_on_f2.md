@@ -22,6 +22,14 @@ This playbook walks through launching an **AWS EC2 `f2.6xlarge`** instance (sing
 2. **AWS CLI v2, Key Pair, Security Group, and IAM Role (optional):** An EC2 key pair (`.pem`), a security group allowing inbound TCP port `22` (SSH) from your IP, and optionally an IAM instance profile with `s3:PutObject`, `s3:GetObject`, and `s3:ListBucket` for checkpoint backup.
 3. **Production Modulus File (3072-bit odd composite $n$):** Accepted formats (via [`model/params.py`](../model/params.py)) are plain decimal text, `0x`-hex text, or JSON `{"n": ...}`.
    - Built-in presets such as `csail3072_m6` contain **synthetic test moduli only** — never the official MIT CSAIL 2019 modulus.
+4. **F instance quota:** One `f2.6xlarge` needs `24` vCPUs of the "Running On-Demand F instances" quota (`L-74FC7D96`), which can be `0` on an account that has never used F instances. Check it early, because AWS may review an increase by hand:
+
+   ```bash
+   aws service-quotas get-service-quota \
+     --region "${AWS_REGION}" \
+     --service-code ec2 --quota-code L-74FC7D96 \
+     --query 'Quota.Value'
+   ```
 
 ---
 
