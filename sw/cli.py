@@ -165,11 +165,6 @@ def _cmd_run(args: argparse.Namespace) -> int:
             )
             print(f"[sw.cli] Resuming from checkpoint iter={resume_ckpt.iteration}")
 
-        if args.reload_tables:
-            if drv.status().state != regs.SolverState.IDLE:
-                drv.soft_reset()
-            drv.load_tables(modulus)
-
         poll_s = (
             args.poll_interval_ms / 1000.0
             if args.poll_interval_ms is not None
@@ -286,8 +281,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_run.add_argument("--w0", default="2", help="Initial value W(0) (default: 2)")
     p_run.add_argument("--spot-check-max", type=int, default=64, help="Max delta for SW spot-check")
-    p_run.add_argument("--skip-tables", action="store_true", help="Skip BAR0 table loading")
-    p_run.add_argument("--reload-tables", action="store_true", help="Force table reload before run")
+    p_run.add_argument(
+        "--skip-tables",
+        action="store_true",
+        help="Reuse the tables on the card; wrong answers unless they were loaded for the same modulus",
+    )
     p_run.add_argument("--poll-interval-ms", type=float, default=None, help="Status poll interval ms")
 
     p_ver = sub.add_parser("verify-checkpoint", help="Verify a saved checkpoint JSON")

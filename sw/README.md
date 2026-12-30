@@ -44,6 +44,8 @@ python3 -m sw.cli --backend pci --slot 0 run \
   --chkpt-dir ./checkpoints_csail2019
 ```
 
+Every `run` loads the reduction tables for its modulus first, because the card does not record which modulus its current tables are for. `--skip-tables` reuses them instead; use it only when the last run on the card had the same modulus. Images built with `TABLE_ROM_MODE=1` only work for the modulus they were built with.
+
 To resume cleanly after an interruption or instance stop:
 
 ```bash

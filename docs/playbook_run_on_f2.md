@@ -185,6 +185,8 @@ Confirm:
   - Exception: the 192 MHz image `2026_12_30-011756` reports `cyc_per_iter=74` and still says `200.0 MHz`. Its real rate is `192 MHz / 74 = 2.59 M sq/s`.
 - Final line: `ALL C RUNTIME TESTS PASSED` (validates `SOFT_RESET`, state limb R/W, `AUTO_INC_EN` table burst, `CHKPT_INT` pause/resume, and `DONE` at iteration 7)
 
+The self-test leaves a few test words in the reduction tables and marks them valid, so `info` shows `tables_loaded=True` afterwards. This is harmless, because `sw.cli run` always loads its own tables.
+
 ### 5b. Python CLI Register Check
 
 ```bash
@@ -207,13 +209,13 @@ sudo -E python3 -m sw.cli --backend pci --slot 0 run \
   --chkpt-dir ./work/f2_smoke
 ```
 
+Every `run` first loads the reduction tables for its own modulus (2,580,480 words), so expect a pause before the squaring starts.
+
 Expect `Run COMPLETED: iter=64, milestones_hit=[16, 32, 64], ..., spot_checks_passed=4`. Verify the saved checkpoint JSON offline:
 
 ```bash
 python3 -m sw.cli verify-checkpoint ./work/f2_smoke/latest.json --preset csail3072_m6
 ```
-
-Repeat this 64-iteration smoke test with `--modulus-file /path/to/modulus_3072.txt` before starting a production run.
 
 ### 5d. Throughput Benchmark
 
@@ -224,8 +226,14 @@ time sudo -E python3 -m sw.cli --backend pci --slot 0 run \
   --preset csail3072_m6 \
   --target-iter 10000000 \
   --chkpt-interval 0 \
-  --milestones none
+  --milestones none \
+  --skip-tables
 ```
+
+`--skip-tables` reuses the tables from step 5c, so the time covers the squaring and not the table loading.
+
+> [!WARNING]
+> Use `--skip-tables` only when the last run on this card used the same modulus. The card does not record which modulus its tables are for, and a mismatch gives wrong answers with no error unless checkpoints are close enough together (`--spot-check-max`, 64 by default) to be checked.
 
 ---
 
@@ -241,6 +249,8 @@ print(f"bit_length={n.bit_length()}, odd={bool(n & 1)}")
 assert 2 <= n < (1 << 3072) and (n & 1) == 1
 '
 ```
+
+Repeat the 64-iteration smoke test from step 5c with `--modulus-file /path/to/modulus_3072.txt` in place of `--preset csail3072_m6`.
 
 Start the production run inside `tmux` with `--milestones csail2019` ($2^k$ for $28 \le k < 56$) and periodic hardware checkpoints (e.g., `10000000000` — roughly every few minutes to ~15 minutes depending on `cyc_per_iter`):
 
@@ -348,5 +358,5 @@ At every periodic checkpoint, milestone, or clean pause, [`sw/checkpoint.py`](..
 | `csail2019_open(slot=0) failed: -71` (`EPROTO`) | AGFI not loaded or wrong AGFI (`magic`/`version` mismatch) | Run `sudo fpga-describe-local-image -S 0 -R -H` and verify `loaded` with `0xF019` / `0x1D0F` |
 | `FileNotFoundError: libcsail2019_pci.so` or `libfpga_mgmt.so: cannot open shared object file` | Runtime library not built or `sdk_setup.sh` env lost under `sudo` | Run `pushd ~/aws-fpga && source ./sdk_setup.sh && popd`, rebuild via `just f2-sw-build`, and invoke with `sudo -E` |
 | `fpga-load-local-image` fails (`AFI not found` / invalid state) | Region mismatch or AFI not yet `available` | Confirm `f2.6xlarge` is in the same `AWS_REGION` as the AGFI and `describe-fpga-images` shows `available` |
-| `Spot check mismatch` or `Hardware limb exceeded limb_max` | Timing violation in the AGFI build or unstable clock | Check post-route `WNS`/`WHS` reports for the source DCP, verify `clk_main_a0` frequency, and re-run `test_csail2019 --selftest` |
+| `Spot check mismatch` or `Hardware limb exceeded limb_max` | Tables for another modulus (`--skip-tables`, or an image built with `TABLE_ROM_MODE=1`), a timing violation in the AGFI build, or an unstable clock | Re-run without `--skip-tables`. If it still fails, check post-route `WNS`/`WHS` reports for the source DCP, verify `clk_main_a0` frequency, and re-run `test_csail2019 --selftest` |
 | Solver left in `PAUSED` / `DONE` after an ungraceful exit | Previous process exited without resetting hardware | Run `sudo -E just f2-reset` (`python3 -m sw.cli --backend pci --slot 0 reset`) before restarting or resuming |
