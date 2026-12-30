@@ -22,6 +22,14 @@ This playbook walks through launching an **AWS EC2 `f2.6xlarge`** instance (sing
 2. **AWS CLI v2, Key Pair, Security Group, and IAM Role (optional):** An EC2 key pair (`.pem`), a security group allowing inbound TCP port `22` (SSH) from your IP, and optionally an IAM instance profile with `s3:PutObject`, `s3:GetObject`, and `s3:ListBucket` for checkpoint backup.
 3. **Production Modulus File (3072-bit odd composite $n$):** Accepted formats (via [`model/params.py`](../model/params.py)) are plain decimal text, `0x`-hex text, or JSON `{"n": ...}`.
    - Built-in presets such as `csail3072_m6` contain **synthetic test moduli only** — never the official MIT CSAIL 2019 modulus.
+4. **F instance quota:** One `f2.6xlarge` needs `24` vCPUs of the "Running On-Demand F instances" quota (`L-74FC7D96`), which can be `0` on an account that has never used F instances. Check it early, because AWS may review an increase by hand:
+
+   ```bash
+   aws service-quotas get-service-quota \
+     --region "${AWS_REGION}" \
+     --service-code ec2 --quota-code L-74FC7D96 \
+     --query 'Quota.Value'
+   ```
 
 ---
 
@@ -173,7 +181,8 @@ sudo -E ./aws/cl_csail2019/software/runtime/test_csail2019 --slot 0 --selftest
 
 Confirm:
 - `BUILD_ID`: `magic=0xC5`, `ver=1`, `M=6`, `num_limbs=193`, `phases=4`, `chunk_w=9` (matching [`csail2019_regs.h`](../aws/cl_csail2019/software/runtime/csail2019_regs.h) and [`cl_csail2019_defines.vh`](../aws/cl_csail2019/design/cl_csail2019_defines.vh))
-- `CLK_CFG`: `mod_bits=3072`, `cyc_per_iter=74`, `limb_w=16`, `r=1`, `clk_cfg_id=1` (`200.0 MHz`, `est@200MHz=2.70 M sq/s`)
+- `CLK_CFG`: `mod_bits=3072`, `cyc_per_iter=75`, `limb_w=16`, `r=1`, `clk_cfg_id=1` (`200.0 MHz`, `est@200MHz=2.67 M sq/s`)
+  - Exception: the 192 MHz image `2026_12_30-011756` reports `cyc_per_iter=74` and still says `200.0 MHz`. Its real rate is `192 MHz / 74 = 2.59 M sq/s`.
 - Final line: `ALL C RUNTIME TESTS PASSED` (validates `SOFT_RESET`, state limb R/W, `AUTO_INC_EN` table burst, `CHKPT_INT` pause/resume, and `DONE` at iteration 7)
 
 ### 5b. Python CLI Register Check
@@ -208,7 +217,7 @@ Repeat this 64-iteration smoke test with `--modulus-file /path/to/modulus_3072.t
 
 ### 5d. Throughput Benchmark
 
-Time a 10M-iteration run without checkpoint pauses to measure real hardware squarings/sec and compare against `est@200MHz` (`200 MHz / 74 = 2.70 M sq/s`) printed by `info`:
+Time a 10M-iteration run without checkpoint pauses to measure real hardware squarings/sec and compare against `est@200MHz` (`200 MHz / 75 = 2.67 M sq/s`) printed by `info`:
 
 ```bash
 time sudo -E python3 -m sw.cli --backend pci --slot 0 run \

@@ -56,7 +56,7 @@ module tb_csail2019_solver_core;
   localparam int WORDS_PER_ENTRY = (MOD_BITS + 31) / 32;
   localparam int WORD_IDX_W      = clog2_safe(WORDS_PER_ENTRY);
   localparam int LIMB_IDX_W      = clog2_safe(NUM_LIMBS);
-  localparam int CYC_PER_ITER    = (FOLD_FACTOR * (READ_PHASES + 7)) + 8;
+  localparam int CYC_PER_ITER    = (FOLD_FACTOR * (READ_PHASES + 7)) + 9;
 
   logic                        clk;
   logic                        rst_n;

@@ -340,26 +340,11 @@ module horner_reducer #(
     end
   end
 
+  // a_lo_q and vp_m_slr1_q are free-running (no CE). acc_q holds from one acc_norm_en to the next, so a_lo_q is
+  // stable when phase 0 is summed; vp_dist samples vp_m_slr1_q exactly 1 cycle after the vp_prep cycle.
   always_ff @(posedge clk) begin
-    for (int j = 0; j < BASE_LIMBS; j = j + 1) begin
-      if (j < COL_SLR0_END) begin
-        if (vp_prep_slr0_q) begin
-          a_lo_q[j] <= a_lo_comb[j];
-        end
-      end else if (j < COL_SLR1_END) begin
-        if (vp_prep_slr1_q) begin
-          a_lo_q[j] <= a_lo_comb[j];
-        end
-      end else begin
-        if (vp_prep_slr2_q) begin
-          a_lo_q[j] <= a_lo_comb[j];
-        end
-      end
-    end
-
-    if (vp_prep_slr1_q) begin
-      vp_m_slr1_q <= vp_m;
-    end
+    a_lo_q      <= a_lo_comb;
+    vp_m_slr1_q <= vp_m;
     if (vp_dist_slr0_q) begin
       vp_m_slr0_q <= vp_m_slr1_q;
     end

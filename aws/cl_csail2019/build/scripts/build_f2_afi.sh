@@ -138,7 +138,7 @@ if [[ "${DRY_RUN}" == "1" ]]; then
   cat <<EOF
 [dry-run] Would symlink build_all.tcl and build_level_1_cl.tcl from ${HDK_SHELL_RESOLVED}/build/scripts/ into ${SCRIPT_DIR}
 [dry-run] Next steps after .tar DCP generation:
-  aws s3 cp ${CL_DIR}/build/checkpoints/to_aws/*.Developer_CL.tar s3://${BUCKET_EX}/${DCP_KEY_EX}/
+  aws s3 cp ${CL_DIR}/build/checkpoints/*.Developer_CL.tar s3://${BUCKET_EX}/${DCP_KEY_EX}/
   aws ec2 create-fpga-image \\
     --name cl_csail2019_${MODE} \\
     --description "CSAIL 2019 3072-bit modular squaring solver (${MODE})" \\
@@ -158,9 +158,14 @@ cd "${SCRIPT_DIR}"
 if [[ -n "${S3_BUCKET}" ]]; then
   DCP_PREFIX="${S3_DCP_KEY:-csail2019/dcp}"
   LOGS_PREFIX="${S3_LOGS_KEY:-csail2019/logs}"
-  TAR_FILE="$(ls -t "${CL_DIR}/build/checkpoints/to_aws/"*.Developer_CL.tar | head -n 1)"
+  TAR_FILE="$(ls -t "${CL_DIR}/build/checkpoints/"*.Developer_CL.tar | head -n 1)"
   TAR_BASENAME="$(basename "${TAR_FILE}")"
   aws s3 cp "${TAR_FILE}" "s3://${S3_BUCKET}/${DCP_PREFIX}/${TAR_BASENAME}"
+  TAG="${TAR_BASENAME%.Developer_CL.tar}"
+  if [[ ! -e "${CL_DIR}/build/checkpoints/${CL_NAME}.${TAG}.post_route.dcp" ]]; then
+    echo "ERROR: build ${TAG} did not meet timing. Uploaded for analysis only; do not create an AFI from it." >&2
+    exit 1
+  fi
   echo "Run AFI creation:"
   echo "  aws ec2 create-fpga-image --name cl_csail2019_${MODE} --input-storage-location Bucket=${S3_BUCKET},Key=${DCP_PREFIX}/${TAR_BASENAME} --logs-storage-location Bucket=${S3_BUCKET},Key=${LOGS_PREFIX}/"
 fi

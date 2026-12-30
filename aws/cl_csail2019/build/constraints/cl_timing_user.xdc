@@ -15,6 +15,14 @@ set_max_delay -datapath_only \
 # Async-assert reset synchronizer into clk_core domain (u_clk_core_gen/rst_core_n_sync_q_reg).
 set_false_path -to [get_pins -hierarchical -regexp {.*u_clk_core_gen/rst_core_n_sync_q_reg.*/CLR}]
 
+# Squarer operand paths get 2 clk_core cycles. slice_m_slr*_q is loaded READ_PHASES + 1 cycles before its operands
+# are used, and PH_STATE_SETTLE adds a cycle after state_slr*_q changes; both only drive squarer Stage 0.
+# squarer_slice.sv models this exception in simulation (settling_slr*), so keep the two in step.
+set_multicycle_path -setup 2 \
+  -from [get_cells -hierarchical -regexp {.*u_solver_core/(u_squarer/slice_m|state)_slr[0-2]_q_reg.*}]
+set_multicycle_path -hold 1 \
+  -from [get_cells -hierarchical -regexp {.*u_solver_core/(u_squarer/slice_m|state)_slr[0-2]_q_reg.*}]
+
 # Note: cl_sh_status_vled is synchronized via 2-FF async_reg stages (vled_sync0/1_q).
 # Note: No multicycle/false paths are placed on u_ocl_regs -> core write strobes
 # because csail2019_ocl_regs already registers a 1-cycle wr_exec_q/rd_exec_q stage.

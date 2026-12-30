@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 // Top-level portable CSAIL 2019 multi-cycle modular squaring solver core.
-// Executes one modular squaring every FOLD_FACTOR * (READ_PHASES + 7) + 8 clock cycles.
+// Executes one modular squaring every FOLD_FACTOR * (READ_PHASES + 7) + 9 clock cycles.
 module csail2019_solver_core #(
     parameter int    MOD_BITS        = csail2019_pkg::DEFAULT_MOD_BITS,
     parameter int    LIMB_W          = csail2019_pkg::DEFAULT_LIMB_W,
@@ -53,15 +53,16 @@ module csail2019_solver_core #(
   import csail2019_pkg::*;
 
   typedef enum logic [3:0] {
-    PH_STATE_DIST = 4'd0,
-    PH_S0_0       = 4'd1,
-    PH_S0_1       = 4'd2,
-    PH_S0_2       = 4'd3,
-    PH_S0_3       = 4'd4,
-    PH_S0_4       = 4'd5,
-    PH_S0_5       = 4'd6,
-    PH_HORNER     = 4'd7,
-    PH_STATE_NORM = 4'd8
+    PH_STATE_DIST   = 4'd0,
+    PH_S0_0         = 4'd1,
+    PH_S0_1         = 4'd2,
+    PH_S0_2         = 4'd3,
+    PH_S0_3         = 4'd4,
+    PH_S0_4         = 4'd5,
+    PH_S0_5         = 4'd6,
+    PH_HORNER       = 4'd7,
+    PH_STATE_NORM   = 4'd8,
+    PH_STATE_SETTLE = 4'd9
   } iter_phase_e;
 
   localparam int S_LIMB_W     = LIMB_W + 2;
@@ -96,10 +97,11 @@ module csail2019_solver_core #(
   logic                                   iter_done_q;
 
   // SLR1-hub state_mid_q + 1 resetless bank per SLR (keep/shreg_extract=no blocks DSP A1/B1 absorption).
+  // The 3 banks are identical free-running copies, so dont_touch stops opt_design from merging them across SLRs.
   (* equivalent_register_removal = "no", shreg_extract = "no", keep = "true" *) logic [NUM_LIMBS-1:0][LIMB_BITS-1:0] state_mid_q;
-  (* equivalent_register_removal = "no", shreg_extract = "no", keep = "true" *) logic [NUM_LIMBS-1:0][LIMB_BITS-1:0] state_slr0_q;
-  (* equivalent_register_removal = "no", shreg_extract = "no", keep = "true" *) logic [NUM_LIMBS-1:0][LIMB_BITS-1:0] state_slr1_q;
-  (* equivalent_register_removal = "no", shreg_extract = "no", keep = "true" *) logic [NUM_LIMBS-1:0][LIMB_BITS-1:0] state_slr2_q;
+  (* equivalent_register_removal = "no", shreg_extract = "no", dont_touch = "true" *) logic [NUM_LIMBS-1:0][LIMB_BITS-1:0] state_slr0_q;
+  (* equivalent_register_removal = "no", shreg_extract = "no", dont_touch = "true" *) logic [NUM_LIMBS-1:0][LIMB_BITS-1:0] state_slr1_q;
+  (* equivalent_register_removal = "no", shreg_extract = "no", dont_touch = "true" *) logic [NUM_LIMBS-1:0][LIMB_BITS-1:0] state_slr2_q;
 
   // 2-stage registered 16-to-1 -> RD_NUM_GRP-to-1 readback mux (anchored in SLR1).
   logic [RD_NUM_GRP-1:0][LIMB_BITS-1:0]   state_rd_grp_q;
@@ -127,14 +129,14 @@ module csail2019_solver_core #(
   (* equivalent_register_removal = "no" *) logic [3:0]  x_lo_clr_slr0_q;
   (* equivalent_register_removal = "no" *) logic [3:0]  x_lo_clr_slr1_q;
   (* equivalent_register_removal = "no" *) logic [3:0]  x_lo_clr_slr2_q;
-  (* equivalent_register_removal = "no" *) logic [7:0]  state_load_slr1_q;
-  (* equivalent_register_removal = "no" *) logic [15:0] state_dist_slr0_q;
-  (* equivalent_register_removal = "no" *) logic [15:0] state_dist_slr1_q;
-  (* equivalent_register_removal = "no" *) logic [15:0] state_dist_slr2_q;
+  (* equivalent_register_removal = "no" *) logic [31:0] state_load_slr1_q;
+
+  logic                                       state_wr_en_slr1_q;
+  logic [LIMB_IDX_W-1:0]                      state_wr_idx_slr1_q;
+  (* max_fanout = 32 *) logic [LIMB_BITS-1:0] state_wr_data_slr1_q;
 
   logic                                   sq_slice_m_load;
   logic [SLICE_W-1:0]                     sq_slice_m_next;
-  logic                                   sq_en_s1_pre;
   logic [D0_W-1:0]                        sq_d0_slr1_q;
   logic [REDUCE_LIMBS-1:0][S_LIMB_W-1:0]  sq_hi_slr1_q;
   logic [WINDOW_LIMBS+1:0][S_LIMB_W-1:0]  sq_lo_slr1_q;
@@ -145,7 +147,6 @@ module csail2019_solver_core #(
   logic                                   red_is_last_pre;
   logic                                   red_clr_pre;
   logic                                   red_is_last;
-  logic                                   iter_complete;
   logic [NUM_LIMBS-1:0][LIMB_BITS-1:0]    red_acc_q;
   logic [NUM_LIMBS-1:0][LIMB_BITS-1:0]    red_next_acc;
 
@@ -176,7 +177,6 @@ module csail2019_solver_core #(
       .rst_n_slr2      (rst_n_slr2_q),
       .slice_m_load    (sq_slice_m_load),
       .slice_m_next    (sq_slice_m_next),
-      .en_s1_pre       (sq_en_s1_pre),
       .limbs_in_slr0   (state_slr0_q),
       .limbs_in_slr1   (state_slr1_q),
       .limbs_in_slr2   (state_slr2_q),
@@ -228,18 +228,19 @@ module csail2019_solver_core #(
       .next_acc_comb   (red_next_acc)
   );
 
-  // Schedule decoder for the (FOLD_FACTOR * (READ_PHASES + 7) + 8)-cycle loop.
+  // Schedule decoder for the (FOLD_FACTOR * (READ_PHASES + 7) + 9)-cycle loop.
+  // The squarer needs its slice select and operands stable for 2 cycles (see cl_timing_user.xdc):
+  //   - each slice is loaded with vp_prep_pre, READ_PHASES + 1 cycles before its operands are used;
+  //   - PH_STATE_SETTLE gives the first slice a second cycle after state_slr*_q changes.
   always_comb begin
     sq_slice_m_load  = 1'b0;
     sq_slice_m_next  = '0;
-    sq_en_s1_pre     = 1'b0;
     red_vp_prep_pre  = 1'b0;
     red_rd_en_pre    = 1'b0;
     red_rd_phase_pre = '0;
     red_is_last_pre  = 1'b0;
     red_clr_pre      = 1'b0;
     red_is_last      = 1'b0;
-    iter_complete    = 1'b0;
 
     if (fsm_state_q != STATE_RUN) begin
       red_clr_pre     = 1'b1;
@@ -253,8 +254,10 @@ module csail2019_solver_core #(
           sq_slice_m_next = '0;
         end
 
+        PH_STATE_SETTLE: begin
+        end
+
         PH_S0_0: begin
-          sq_en_s1_pre = 1'b1;
         end
 
         PH_S0_1: begin
@@ -272,15 +275,12 @@ module csail2019_solver_core #(
         PH_S0_5: begin
           red_vp_prep_pre = 1'b1;
           red_is_last_pre = (FOLD_FACTOR == 1);
+          sq_slice_m_load = 1'b1;
+          sq_slice_m_next = red_is_last_pre ? '0 : SLICE_W'(1);
         end
 
         PH_HORNER: begin
           red_is_last = (m_q == SLICE_W'(FOLD_FACTOR - 1));
-
-          if (sub_q == '0) begin
-            sq_slice_m_load = 1'b1;
-            sq_slice_m_next = red_is_last ? '0 : (m_q + SLICE_W'(1));
-          end
 
           if (sub_q == SUB_W'(1)) begin
             red_rd_en_pre    = 1'b1;
@@ -290,20 +290,17 @@ module csail2019_solver_core #(
             red_rd_phase_pre = PHASE_W'(sub_q - SUB_W'(1));
           end
 
-          if (!red_is_last && (sub_q == SUB_W'(READ_PHASES + 1))) begin
-            sq_en_s1_pre = 1'b1;
-          end
-
           if (sub_q == SUB_W'(READ_PHASES + 6)) begin
             if (!red_is_last) begin
               red_vp_prep_pre = 1'b1;
               red_is_last_pre = ((m_q + SLICE_W'(1)) == SLICE_W'(FOLD_FACTOR - 1));
+              sq_slice_m_load = 1'b1;
+              sq_slice_m_next = red_is_last_pre ? '0 : (m_q + SLICE_W'(2));
             end
           end
         end
 
         PH_STATE_NORM: begin
-          iter_complete   = 1'b1;
           red_clr_pre     = 1'b0;
           sq_slice_m_load = 1'b1;
           sq_slice_m_next = '0;
@@ -346,12 +343,10 @@ module csail2019_solver_core #(
       x_lo_dist_slr0_q   <= 1'b0;
       x_lo_acc_en_slr0_q <= 4'h0;
       x_lo_clr_slr0_q    <= 4'hF;
-      state_dist_slr0_q  <= 16'hFFFF;
     end else begin
       x_lo_dist_slr0_q   <= !soft_reset && (fsm_state_q == STATE_RUN) && red_vp_prep_pre;
       x_lo_acc_en_slr0_q <= {4{!soft_reset && x_lo_dist_slr0_q}};
       x_lo_clr_slr0_q    <= {4{soft_reset || (fsm_state_q != STATE_RUN) || (iter_phase_q == PH_STATE_DIST)}};
-      state_dist_slr0_q  <= {16{soft_reset || (fsm_state_q != STATE_RUN) || iter_complete}};
     end
   end
 
@@ -360,15 +355,13 @@ module csail2019_solver_core #(
       x_lo_dist_slr1_q   <= 1'b0;
       x_lo_acc_en_slr1_q <= 4'h0;
       x_lo_clr_slr1_q    <= 4'hF;
-      state_load_slr1_q  <= 8'h00;
-      state_dist_slr1_q  <= 16'hFFFF;
+      state_load_slr1_q  <= '0;
     end else begin
       x_lo_dist_slr1_q   <= !soft_reset && (fsm_state_q == STATE_RUN) && red_vp_prep_pre;
       x_lo_acc_en_slr1_q <= {4{!soft_reset && x_lo_dist_slr1_q}};
       x_lo_clr_slr1_q    <= {4{soft_reset || (fsm_state_q != STATE_RUN) || (iter_phase_q == PH_STATE_DIST)}};
-      state_load_slr1_q  <= {8{!soft_reset && (fsm_state_q == STATE_RUN) && (iter_phase_q == PH_HORNER) &&
-                                (sub_q == SUB_W'(READ_PHASES + 6)) && (m_q == SLICE_W'(FOLD_FACTOR - 1))}};
-      state_dist_slr1_q  <= {16{soft_reset || (fsm_state_q != STATE_RUN) || iter_complete}};
+      state_load_slr1_q  <= {32{!soft_reset && (fsm_state_q == STATE_RUN) && (iter_phase_q == PH_HORNER) &&
+                                 (sub_q == SUB_W'(READ_PHASES + 6)) && (m_q == SLICE_W'(FOLD_FACTOR - 1))}};
     end
   end
 
@@ -377,12 +370,10 @@ module csail2019_solver_core #(
       x_lo_dist_slr2_q   <= 1'b0;
       x_lo_acc_en_slr2_q <= 4'h0;
       x_lo_clr_slr2_q    <= 4'hF;
-      state_dist_slr2_q  <= 16'hFFFF;
     end else begin
       x_lo_dist_slr2_q   <= !soft_reset && (fsm_state_q == STATE_RUN) && red_vp_prep_pre;
       x_lo_acc_en_slr2_q <= {4{!soft_reset && x_lo_dist_slr2_q}};
       x_lo_clr_slr2_q    <= {4{soft_reset || (fsm_state_q != STATE_RUN) || (iter_phase_q == PH_STATE_DIST)}};
-      state_dist_slr2_q  <= {16{soft_reset || (fsm_state_q != STATE_RUN) || iter_complete}};
     end
   end
 
@@ -431,34 +422,31 @@ module csail2019_solver_core #(
     end
   end
 
-  // SLR1-hub state_mid_q (no soft_reset coupling; uses replicated state_load_slr1_q).
+  // Host STATE_LIMB writes, re-registered in SLR1 so the data fanout to all NUM_LIMBS limbs is replicated.
   always_ff @(posedge clk) begin
-    if (!rst_n_slr1_q) begin
-      state_mid_q <= '0;
-    end else begin
-      for (int j = 0; j < NUM_LIMBS; j = j + 1) begin
-        if (state_load_slr1_q[j % 8]) begin
-          state_mid_q[j] <= red_acc_q[j];
-        end else if ((fsm_state_q == STATE_IDLE) && state_wr_en && (state_wr_idx == LIMB_IDX_W'(j))) begin
-          state_mid_q[j] <= state_wr_data;
-        end
+    state_wr_en_slr1_q   <= (fsm_state_q == STATE_IDLE) && state_wr_en;
+    state_wr_idx_slr1_q  <= state_wr_idx;
+    state_wr_data_slr1_q <= state_wr_data;
+  end
+
+  // SLR1-hub state_mid_q (uses replicated state_load_slr1_q). Resetless to keep ~3.3K data FFs off
+  // rst_n_slr1_q: contents are undefined after reset until the host writes every STATE_LIMB.
+  always_ff @(posedge clk) begin
+    for (int j = 0; j < NUM_LIMBS; j = j + 1) begin
+      if (state_load_slr1_q[j % 32]) begin
+        state_mid_q[j] <= red_acc_q[j];
+      end else if (state_wr_en_slr1_q && (state_wr_idx_slr1_q == LIMB_IDX_W'(j))) begin
+        state_mid_q[j] <= state_wr_data_slr1_q;
       end
     end
   end
 
-  // Resetless pure FF-to-FF state banks (driven directly by replicated state_dist_slr*_q).
+  // Resetless, free-running FF-to-FF state banks. state_mid_q only changes at the end of PH_STATE_NORM (or on
+  // host writes while idle), so these hold still for the whole squaring without a clock enable.
   always_ff @(posedge clk) begin
-    for (int j = 0; j < NUM_LIMBS; j = j + 1) begin
-      if (state_dist_slr0_q[j % 16]) begin
-        state_slr0_q[j] <= state_mid_q[j];
-      end
-      if (state_dist_slr1_q[j % 16]) begin
-        state_slr1_q[j] <= state_mid_q[j];
-      end
-      if (state_dist_slr2_q[j % 16]) begin
-        state_slr2_q[j] <= state_mid_q[j];
-      end
-    end
+    state_slr0_q <= state_mid_q;
+    state_slr1_q <= state_mid_q;
+    state_slr2_q <= state_mid_q;
   end
 
   // 2-stage registered state readback mux (16-to-1 -> RD_NUM_GRP-to-1 in SLR1).
@@ -508,6 +496,10 @@ module csail2019_solver_core #(
         STATE_RUN: begin
           case (iter_phase_q)
             PH_STATE_DIST: begin
+              iter_phase_q <= PH_STATE_SETTLE;
+            end
+
+            PH_STATE_SETTLE: begin
               iter_phase_q <= PH_S0_0;
             end
 

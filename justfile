@@ -8,6 +8,8 @@ place := "SSI_SpreadSLLs"
 phy_opt := "Explore"
 route := "Explore"
 slot := "0"
+# Set to 1 to let f2-create-afi register a build that failed timing (debug only)
+allow_timing_failure := "0"
 
 # List available recipes
 default:
@@ -85,15 +87,38 @@ f2-build-dcp *extra_args:
 f2-build-dcp-debug:
     just aws_fpga_dir="{{aws_fpga_dir}}" mode="{{mode}}" flow="{{flow}}" place="{{place}}" phy_opt="{{phy_opt}}" route="{{route}}" f2-build-dcp --no-encrypt
 
-# Upload latest Developer_CL.tar to S3 and register an EC2 F2 AFI
+# Upload latest Developer_CL.tar to S3 and register an EC2 F2 AFI (refuses builds that failed timing)
 f2-create-afi s3_bucket dcp_prefix="csail2019/dcp" logs_prefix="csail2019/logs":
-    @TAR_FILE="$(ls -t aws/cl_csail2019/build/checkpoints/to_aws/*.Developer_CL.tar | head -n 1)"; \
-    TAR_BASE="$(basename "${TAR_FILE}")"; \
-    echo "Uploading ${TAR_FILE} -> s3://{{s3_bucket}}/{{dcp_prefix}}/${TAR_BASE}"; \
-    aws s3 cp "${TAR_FILE}" "s3://{{s3_bucket}}/{{dcp_prefix}}/${TAR_BASE}"; \
+    #!/usr/bin/env bash
+    set -euo pipefail
+    CKPT_DIR="aws/cl_csail2019/build/checkpoints"
+    TAR_FILE="$(ls -t "${CKPT_DIR}"/*.Developer_CL.tar | head -n 1)"
+    TAR_BASE="$(basename "${TAR_FILE}")"
+    TAG="${TAR_BASE%.Developer_CL.tar}"
+    AFI_NAME="cl_csail2019_{{mode}}"
+    AFI_DESC="CSAIL 2019 3072-bit modular squaring solver ({{mode}})"
+    # The HDK packages a .tar even when timing fails; only a clean *.post_route.dcp means timing was met.
+    PROBLEM=""
+    if [[ -e "${CKPT_DIR}/cl_csail2019.${TAG}.post_route.VIOLATED.dcp" ]]; then
+      PROBLEM="build ${TAG} failed timing"
+    elif [[ ! -e "${CKPT_DIR}/cl_csail2019.${TAG}.post_route.dcp" ]]; then
+      PROBLEM="cannot confirm that build ${TAG} met timing (no post-route checkpoint in ${CKPT_DIR})"
+    fi
+    if [[ -n "${PROBLEM}" ]]; then
+      if [[ "{{allow_timing_failure}}" != "1" ]]; then
+        echo "ERROR: ${PROBLEM}. Not creating an AFI: it could load and run but give wrong results." >&2
+        echo "To create one anyway for debugging: just allow_timing_failure=1 f2-create-afi {{s3_bucket}}" >&2
+        exit 1
+      fi
+      echo "WARNING: ${PROBLEM}. Creating a debug-only AFI because allow_timing_failure=1." >&2
+      AFI_NAME="${AFI_NAME}_TIMING_NOT_MET"
+      AFI_DESC="TIMING NOT MET - debug only. ${AFI_DESC}"
+    fi
+    echo "Uploading ${TAR_FILE} -> s3://{{s3_bucket}}/{{dcp_prefix}}/${TAR_BASE}"
+    aws s3 cp "${TAR_FILE}" "s3://{{s3_bucket}}/{{dcp_prefix}}/${TAR_BASE}"
     aws ec2 create-fpga-image \
-      --name "cl_csail2019_{{mode}}" \
-      --description "CSAIL 2019 3072-bit modular squaring solver ({{mode}})" \
+      --name "${AFI_NAME}" \
+      --description "${AFI_DESC}" \
       --input-storage-location "Bucket={{s3_bucket}},Key={{dcp_prefix}}/${TAR_BASE}" \
       --logs-storage-location "Bucket={{s3_bucket}},Key={{logs_prefix}}/"
 

@@ -2,7 +2,10 @@
 // Parameterized column adder (compressor) with optional 1- or 2-stage synchronous pipeline.
 // PIPE_STAGES == 0: combinational.
 // PIPE_STAGES == 1: splits NUM_INPUTS into NUM_GROUPS registered on `en`, then comb final sum.
-// PIPE_STAGES == 2: splits NUM_INPUTS -> NUM_GROUPS (`en`) -> NUM_GROUPS_S2 (`en_s2`), then comb final sum.
+// PIPE_STAGES == 2: splits NUM_INPUTS -> NUM_GROUPS -> NUM_GROUPS_S2, then comb final sum. Both stages are
+//   free-running (no CE): sum_out follows in_vals by exactly 2 cycles, so callers must sample it on a fixed
+//   schedule and not rely on it holding. `en`/`en_s2` are unused here; gating thousands of CE pins was the
+//   largest source of failing 200 MHz paths in Run 12.
 module col_compressor #(
     parameter int NUM_INPUTS    = 16,
     parameter int IN_W          = 18,
@@ -118,16 +121,12 @@ module col_compressor #(
         end
       end
 
-      logic _unused_rst;
-      assign _unused_rst = &{1'b0, rst_n};
+      logic _unused_ctrl;
+      assign _unused_ctrl = &{1'b0, rst_n, en, en_s2};
 
       always_ff @(posedge clk) begin
-        if (en) begin
-          grp1_sum_q <= grp1_sum_comb;
-        end
-        if (en_s2) begin
-          grp2_sum_q <= grp2_sum_comb;
-        end
+        grp1_sum_q <= grp1_sum_comb;
+        grp2_sum_q <= grp2_sum_comb;
       end
 
       always_comb begin
