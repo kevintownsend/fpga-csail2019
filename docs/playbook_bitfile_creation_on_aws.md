@@ -179,7 +179,7 @@ ssh -F work/f2build.ssh builder 'df -h / | tail -1; cat /run/systemd/shutdown/sc
 
 ## Step 4: Build the Encrypted Small Shell DCP (`.Developer_CL.tar`)
 
-1. **Review build defines** in [`cl_csail2019_defines.vh`](../aws/cl_csail2019/design/cl_csail2019_defines.vh) and PCI IDs in [`cl_id_defines.vh`](../aws/cl_csail2019/design/cl_id_defines.vh) (`CSAIL_MOD_BITS=3072`, `CSAIL_FOLD_FACTOR=6`, `CSAIL_READ_PHASES=4`, `CSAIL_TABLE_ROM_MODE=1'b0`, `CSAIL_USE_CORE_MMCM=1`, `CSAIL_CLK_CFG_ID=4'd1` → `200.0 MHz` self-locking `clk_core` derived from `clk_hbm_ref`, `CYC_PER_ITER=74`, `387 URAM288`). No runtime `AWS_CLK_GEN` / `fpga_clkgen` initialization is required on `f2.6xlarge`.
+1. **Review build defines** in [`cl_csail2019_defines.vh`](../aws/cl_csail2019/design/cl_csail2019_defines.vh) and PCI IDs in [`cl_id_defines.vh`](../aws/cl_csail2019/design/cl_id_defines.vh) (`CSAIL_MOD_BITS=3072`, `CSAIL_FOLD_FACTOR=6`, `CSAIL_READ_PHASES=4`, `CSAIL_TABLE_ROM_MODE=1'b0`, `CSAIL_USE_CORE_MMCM=1`, `CSAIL_CLK_CFG_ID=4'd1` → `200.0 MHz` self-locking `clk_core` derived from `clk_hbm_ref`, `CYC_PER_ITER=75`, `387 URAM288`). No runtime `AWS_CLK_GEN` / `fpga_clkgen` initialization is required on `f2.6xlarge`.
 
 2. **Create the build wrapper locally.** Whether timing passes or fails, it saves a full timing summary, uploads everything to S3, and stops the instance 30 minutes later. The 5-hour build limit leaves time to upload before the 6-hour cost limit:
 

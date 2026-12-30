@@ -1,11 +1,13 @@
 `timescale 1ns/1ps
-// 6-stage pipelined symmetric column-paired squarer slice.
-// Stage 0 (slice_m_slr*_q + always-enabled AREG/BREG + is_lo/hi_s0_q): per-SLR hub -> M-to-1 muxes (pre-shifted P_DBL).
-// Stage 1 (en_s1_slr*_q): DSP48E2 multiply -> PREG (plus is_lo/hi_s1_q).
-// Stage 2 (en_s2_slr*_q): first stage of 2-stage pipelined column compressor sums (16 groups).
-// Stage 3 (en_s3_slr*_q): second stage of 2-stage pipelined column compressor sums (4 groups).
-// Stage 4 (unconditional, tile-local): final column sums registered inside each tile's own SLR.
-// Stage 5 (unconditional, SLR1-hub): local 3-digit sums -> registered H_m / L_m / d0 in SLR1.
+// 6-stage pipelined symmetric column-paired squarer slice. Every stage is free-running (no clock enables):
+// outputs follow slice_m_slr*_q / limbs_in_slr* by a fixed 6 cycles and the solver core samples them on schedule.
+// Stage 0: per-SLR slice_m_slr*_q -> M-to-1 muxes (pre-shifted P_DBL) -> AREG/BREG + is_lo/hi_s0_q.
+//          Timed as a 2-cycle path in cl_timing_user.xdc; see `settling_slr*` below.
+// Stage 1: DSP48E2 multiply -> PREG (plus is_lo/hi_s1_q).
+// Stage 2: first stage of 2-stage pipelined column compressor sums (16 groups).
+// Stage 3: second stage of 2-stage pipelined column compressor sums (4 groups).
+// Stage 4 (tile-local): final column sums registered inside each tile's own SLR.
+// Stage 5 (SLR1-hub): local 3-digit sums -> registered H_m / L_m / d0 in SLR1.
 module squarer_slice #(
     parameter int BASE_LIMBS     = 192,
     parameter int LIMB_W         = 16,
@@ -25,7 +27,6 @@ module squarer_slice #(
     input  logic                                    rst_n_slr2,
     input  logic                                    slice_m_load,
     input  logic [SLICE_W-1:0]                      slice_m_next,
-    input  logic                                    en_s1_pre,
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic [NUM_LIMBS-1:0][LIMB_BITS-1:0]     limbs_in_slr0,
     input  logic [NUM_LIMBS-1:0][LIMB_BITS-1:0]     limbs_in_slr1,
@@ -46,14 +47,15 @@ module squarer_slice #(
 
   logic [WINDOW_LIMBS-1:0][COL_SUM_W-1:0] p_lo_col;
   logic [WINDOW_LIMBS-1:0][COL_SUM_W-1:0] p_hi_col;
-  logic [COL_SUM_W-1:0]                   p_top_col_q;
+  (* shreg_extract = "no" *) logic [COL_SUM_W-1:0] p_top_col_q;
 
-  logic [FOLD_FACTOR-1:0][D0_W-1:0]       cand_d0;
-  logic [D0_W-1:0]                        d0_s0_q;
-  logic [D0_W-1:0]                        d0_s1_q;
-  logic [D0_W-1:0]                        d0_s2_q;
-  logic [D0_W-1:0]                        d0_s3_q;
-  logic [D0_W-1:0]                        d0_s4_q;
+  // shreg_extract = "no" keeps these delay lines in FFs: a slow SRL output would feed the SLR2 -> SLR1 hop.
+  logic [FOLD_FACTOR-1:0][D0_W-1:0]           cand_d0;
+  (* shreg_extract = "no" *) logic [D0_W-1:0] d0_s0_q;
+  (* shreg_extract = "no" *) logic [D0_W-1:0] d0_s1_q;
+  (* shreg_extract = "no" *) logic [D0_W-1:0] d0_s2_q;
+  (* shreg_extract = "no" *) logic [D0_W-1:0] d0_s3_q;
+  (* shreg_extract = "no" *) logic [D0_W-1:0] d0_s4_q;
 
   // Tiny per-SLR hub registers (fo = 9 total on slice_m_load/slice_m_next) feeding
   // max_fanout-replicated unconditional resetless slice_m_slr{0,1,2}_q registers (zero CE).
@@ -63,61 +65,28 @@ module squarer_slice #(
   (* equivalent_register_removal = "no", max_fanout = 128 *) logic [SLICE_W-1:0] slice_m_slr0_q;
   (* equivalent_register_removal = "no", max_fanout = 128 *) logic [SLICE_W-1:0] slice_m_slr1_q;
   (* equivalent_register_removal = "no", max_fanout = 128 *) logic [SLICE_W-1:0] slice_m_slr2_q;
-  (* equivalent_register_removal = "no", max_fanout = 128 *) logic en_s1_slr0_q;
-  (* equivalent_register_removal = "no", max_fanout = 128 *) logic en_s1_slr1_q;
-  (* equivalent_register_removal = "no", max_fanout = 128 *) logic en_s1_slr2_q;
-  (* equivalent_register_removal = "no", max_fanout = 128 *) logic en_s2_slr0_q;
-  (* equivalent_register_removal = "no", max_fanout = 128 *) logic en_s2_slr1_q;
-  (* equivalent_register_removal = "no", max_fanout = 128 *) logic en_s2_slr2_q;
-  (* equivalent_register_removal = "no", max_fanout = 128 *) logic en_s3_slr0_q;
-  (* equivalent_register_removal = "no", max_fanout = 128 *) logic en_s3_slr1_q;
-  (* equivalent_register_removal = "no", max_fanout = 128 *) logic en_s3_slr2_q;
 
   always_ff @(posedge clk) begin
     if (!rst_n_slr0) begin
       slice_m_pre_slr0_q <= '0;
-      en_s1_slr0_q       <= 1'b0;
-      en_s2_slr0_q       <= 1'b0;
-      en_s3_slr0_q       <= 1'b0;
-    end else begin
-      if (slice_m_load) begin
-        slice_m_pre_slr0_q <= slice_m_next;
-      end
-      en_s1_slr0_q <= en_s1_pre;
-      en_s2_slr0_q <= en_s1_slr0_q;
-      en_s3_slr0_q <= en_s2_slr0_q;
+    end else if (slice_m_load) begin
+      slice_m_pre_slr0_q <= slice_m_next;
     end
   end
 
   always_ff @(posedge clk) begin
     if (!rst_n_slr1) begin
       slice_m_pre_slr1_q <= '0;
-      en_s1_slr1_q       <= 1'b0;
-      en_s2_slr1_q       <= 1'b0;
-      en_s3_slr1_q       <= 1'b0;
-    end else begin
-      if (slice_m_load) begin
-        slice_m_pre_slr1_q <= slice_m_next;
-      end
-      en_s1_slr1_q <= en_s1_pre;
-      en_s2_slr1_q <= en_s1_slr1_q;
-      en_s3_slr1_q <= en_s2_slr1_q;
+    end else if (slice_m_load) begin
+      slice_m_pre_slr1_q <= slice_m_next;
     end
   end
 
   always_ff @(posedge clk) begin
     if (!rst_n_slr2) begin
       slice_m_pre_slr2_q <= '0;
-      en_s1_slr2_q       <= 1'b0;
-      en_s2_slr2_q       <= 1'b0;
-      en_s3_slr2_q       <= 1'b0;
-    end else begin
-      if (slice_m_load) begin
-        slice_m_pre_slr2_q <= slice_m_next;
-      end
-      en_s1_slr2_q <= en_s1_pre;
-      en_s2_slr2_q <= en_s1_slr2_q;
-      en_s3_slr2_q <= en_s2_slr2_q;
+    end else if (slice_m_load) begin
+      slice_m_pre_slr2_q <= slice_m_next;
     end
   end
 
@@ -129,31 +98,49 @@ module squarer_slice #(
     end
   endgenerate
 
-  // Shared unconditional resetless per-SLR slice_m copies + d0 pipeline (SLR2).
+  // cl_timing_user.xdc gives slice_m_slr*_q and limbs_in_slr* 2 cycles to reach the Stage 0 registers.
+  // Simulation cannot see that exception, so model its worst case: Stage 0 captures inverted inputs for
+  // 1 cycle after either one changes, and a schedule that samples too early fails its tests.
+  logic settling_slr0;
+  logic settling_slr1;
+  logic settling_slr2;
+
+`ifdef SYNTHESIS
+  assign settling_slr0 = 1'b0;
+  assign settling_slr1 = 1'b0;
+  assign settling_slr2 = 1'b0;
+`else
+  logic [SLICE_W-1:0]                  sim_slice_m_slr0_q;
+  logic [SLICE_W-1:0]                  sim_slice_m_slr1_q;
+  logic [SLICE_W-1:0]                  sim_slice_m_slr2_q;
+  logic [NUM_LIMBS-1:0][LIMB_BITS-1:0] sim_limbs_slr0_q;
+  logic [NUM_LIMBS-1:0][LIMB_BITS-1:0] sim_limbs_slr1_q;
+  logic [NUM_LIMBS-1:0][LIMB_BITS-1:0] sim_limbs_slr2_q;
+
+  always_ff @(posedge clk) begin
+    sim_slice_m_slr0_q <= slice_m_slr0_q;
+    sim_slice_m_slr1_q <= slice_m_slr1_q;
+    sim_slice_m_slr2_q <= slice_m_slr2_q;
+    sim_limbs_slr0_q   <= limbs_in_slr0;
+    sim_limbs_slr1_q   <= limbs_in_slr1;
+    sim_limbs_slr2_q   <= limbs_in_slr2;
+  end
+
+  assign settling_slr0 = (sim_slice_m_slr0_q != slice_m_slr0_q) || (sim_limbs_slr0_q != limbs_in_slr0);
+  assign settling_slr1 = (sim_slice_m_slr1_q != slice_m_slr1_q) || (sim_limbs_slr1_q != limbs_in_slr1);
+  assign settling_slr2 = (sim_slice_m_slr2_q != slice_m_slr2_q) || (sim_limbs_slr2_q != limbs_in_slr2);
+`endif
+
+  // Shared resetless per-SLR slice_m copies + d0 pipeline (SLR2).
   always_ff @(posedge clk) begin
     slice_m_slr0_q <= slice_m_pre_slr0_q;
     slice_m_slr1_q <= slice_m_pre_slr1_q;
     slice_m_slr2_q <= slice_m_pre_slr2_q;
-    d0_s0_q        <= cand_d0[slice_m_slr2_q];
+    d0_s0_q        <= cand_d0[slice_m_slr2_q] ^ {D0_W{settling_slr2}};
+    d0_s1_q        <= d0_s0_q;
+    d0_s2_q        <= d0_s1_q;
+    d0_s3_q        <= d0_s2_q;
     d0_s4_q        <= d0_s3_q;
-  end
-
-  always_ff @(posedge clk) begin
-    if (en_s1_slr2_q) begin
-      d0_s1_q <= d0_s0_q;
-    end
-  end
-
-  always_ff @(posedge clk) begin
-    if (en_s2_slr2_q) begin
-      d0_s2_q <= d0_s1_q;
-    end
-  end
-
-  always_ff @(posedge clk) begin
-    if (en_s3_slr2_q) begin
-      d0_s3_q <= d0_s2_q;
-    end
   end
 
   // Parity-balanced paired tiles with elaboration-time static M-to-1 operand muxes.
@@ -166,9 +153,7 @@ module squarer_slice #(
 
       logic                          tile_rst_n;
       logic [SLICE_W-1:0]            tile_slice_m;
-      logic                          tile_en_s1;
-      logic                          tile_en_s2;
-      logic                          tile_en_s3;
+      logic                          tile_settling;
       logic [T_DSPS-1:0]             is_lo_s0_q;
       logic [T_DSPS-1:0]             is_hi_s0_q;
       logic [T_DSPS-1:0]             is_lo_s1_q;
@@ -183,36 +168,25 @@ module squarer_slice #(
       logic [COL_SUM_W-1:0]          p_hi_col_q;
 
       if (g_u < TILE_SLR0_END) begin : gen_ctrl_slr0
-        assign tile_rst_n   = rst_n_slr0;
-        assign tile_slice_m = slice_m_slr0_q;
-        assign tile_en_s1   = en_s1_slr0_q;
-        assign tile_en_s2   = en_s2_slr0_q;
-        assign tile_en_s3   = en_s3_slr0_q;
+        assign tile_rst_n    = rst_n_slr0;
+        assign tile_slice_m  = slice_m_slr0_q;
+        assign tile_settling = settling_slr0;
       end else if (g_u < TILE_SLR1_END) begin : gen_ctrl_slr1
-        assign tile_rst_n   = rst_n_slr1;
-        assign tile_slice_m = slice_m_slr1_q;
-        assign tile_en_s1   = en_s1_slr1_q;
-        assign tile_en_s2   = en_s2_slr1_q;
-        assign tile_en_s3   = en_s3_slr1_q;
+        assign tile_rst_n    = rst_n_slr1;
+        assign tile_slice_m  = slice_m_slr1_q;
+        assign tile_settling = settling_slr1;
       end else begin : gen_ctrl_slr2
-        assign tile_rst_n   = rst_n_slr2;
-        assign tile_slice_m = slice_m_slr2_q;
-        assign tile_en_s1   = en_s1_slr2_q;
-        assign tile_en_s2   = en_s2_slr2_q;
-        assign tile_en_s3   = en_s3_slr2_q;
+        assign tile_rst_n    = rst_n_slr2;
+        assign tile_slice_m  = slice_m_slr2_q;
+        assign tile_settling = settling_slr2;
       end
 
-      // Unconditional resetless Stage 0 capture (matches DSP AREG/BREG).
+      // Unconditional resetless Stage 0/1 flags (match DSP AREG/BREG and PREG).
       always_ff @(posedge clk) begin
         is_lo_s0_q <= is_lo_comb;
         is_hi_s0_q <= is_hi_comb;
-      end
-
-      always_ff @(posedge clk) begin
-        if (tile_en_s1) begin
-          is_lo_s1_q <= is_lo_s0_q;
-          is_hi_s1_q <= is_hi_s0_q;
-        end
+        is_lo_s1_q <= is_lo_s0_q;
+        is_hi_s1_q <= is_hi_s0_q;
       end
 
       for (g_p = 0; g_p < T_DSPS; g_p = g_p + 1) begin : gen_mul
@@ -248,10 +222,10 @@ module squarer_slice #(
           assign cand_hi[g_m]  = P_IS_HI;
         end
 
-        assign mul_a_scaled    = cand_a_scaled[tile_slice_m];
-        assign mul_b           = cand_b[tile_slice_m];
-        assign is_lo_comb[g_p] = cand_lo[tile_slice_m];
-        assign is_hi_comb[g_p] = cand_hi[tile_slice_m];
+        assign mul_a_scaled    = cand_a_scaled[tile_slice_m] ^ {(LIMB_BITS + 1){tile_settling}};
+        assign mul_b           = cand_b[tile_slice_m] ^ {LIMB_BITS{tile_settling}};
+        assign is_lo_comb[g_p] = cand_lo[tile_slice_m] ^ tile_settling;
+        assign is_hi_comb[g_p] = cand_hi[tile_slice_m] ^ tile_settling;
 
         limb_mul_dsp48 #(
             .LIMB_BITS   (LIMB_BITS),
@@ -261,7 +235,7 @@ module squarer_slice #(
         ) u_mul (
             .clk   (clk),
             .rst_n (tile_rst_n),
-            .en    (tile_en_s1),
+            .en    (1'b1),
             .a     (mul_a_scaled),
             .b     (mul_b),
             .dbl   (1'b0),
@@ -283,8 +257,8 @@ module squarer_slice #(
       ) u_lo_sum (
           .clk     (clk),
           .rst_n   (tile_rst_n),
-          .en      (tile_en_s2),
-          .en_s2   (tile_en_s3),
+          .en      (1'b1),
+          .en_s2   (1'b1),
           .in_vals (lo_prods),
           .sum_out (p_lo_col_comb)
       );
@@ -300,8 +274,8 @@ module squarer_slice #(
       ) u_hi_sum (
           .clk     (clk),
           .rst_n   (tile_rst_n),
-          .en      (tile_en_s2),
-          .en_s2   (tile_en_s3),
+          .en      (1'b1),
+          .en_s2   (1'b1),
           .in_vals (hi_prods),
           .sum_out (p_hi_col_comb)
       );
@@ -318,12 +292,12 @@ module squarer_slice #(
   endgenerate
 
   // Top-most column k = 2 * BASE_LIMBS (x_{NUM_LIMBS-1}^2), active on slice_m_slr2_q == 0.
-  logic [LIMB_BITS-1:0] top_operand;
-  logic [PROD_W-1:0]    top_prod;
-  logic [PROD_W-1:0]    top_prod_s2_q;
-  logic [PROD_W-1:0]    top_prod_s3_q;
+  logic [LIMB_BITS-1:0]                         top_operand;
+  logic [PROD_W-1:0]                            top_prod;
+  (* shreg_extract = "no" *) logic [PROD_W-1:0] top_prod_s2_q;
+  (* shreg_extract = "no" *) logic [PROD_W-1:0] top_prod_s3_q;
 
-  assign top_operand = (slice_m_slr2_q == '0) ? limbs_in_slr2[NUM_LIMBS - 1] : '0;
+  assign top_operand = ((slice_m_slr2_q == '0) ? limbs_in_slr2[NUM_LIMBS - 1] : '0) ^ {LIMB_BITS{settling_slr2}};
 
   limb_mul_dsp48 #(
       .LIMB_BITS  (LIMB_BITS),
@@ -332,7 +306,7 @@ module squarer_slice #(
   ) u_top_mul (
       .clk   (clk),
       .rst_n (rst_n_slr2),
-      .en    (en_s1_slr2_q),
+      .en    (1'b1),
       .a     (top_operand),
       .b     (top_operand),
       .dbl   (1'b0),
@@ -340,16 +314,9 @@ module squarer_slice #(
   );
 
   always_ff @(posedge clk) begin
-    if (en_s2_slr2_q) begin
-      top_prod_s2_q <= top_prod;
-    end
-    if (en_s3_slr2_q) begin
-      top_prod_s3_q <= top_prod_s2_q;
-    end
-  end
-
-  always_ff @(posedge clk) begin
-    p_top_col_q <= COL_SUM_W'(top_prod_s3_q);
+    top_prod_s2_q <= top_prod;
+    top_prod_s3_q <= top_prod_s2_q;
+    p_top_col_q   <= COL_SUM_W'(top_prod_s3_q);
   end
 
   // Stage 5: Decompose each registered column sum P_k into 3 LIMB_W-bit digits and sum into SLR1 hub.

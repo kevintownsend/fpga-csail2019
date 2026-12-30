@@ -22,7 +22,7 @@ module tb_axi_lite_cdc_bridge;
   localparam int NUM_CHUNKS      = num_chunks_for_limb(LIMB_BITS, TABLE_CHUNK_W);
   localparam int NUM_TABLES      = REDUCE_LIMBS * NUM_CHUNKS;
   localparam int WORDS_PER_ENTRY = (MOD_BITS + 31) / 32;
-  localparam int CYC_PER_ITER    = FOLD_FACTOR * (READ_PHASES + 7) + 8;
+  localparam int CYC_PER_ITER    = FOLD_FACTOR * (READ_PHASES + 7) + 9;
 
   // Register offsets
   localparam logic [31:0] REG_CTRL           = 32'h0000;
