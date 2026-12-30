@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from model.params import (
     CSAIL2019_3072_M6,
@@ -17,13 +20,14 @@ from model.params import (
 from sw import regs
 from sw.checkpoint import (
     CSAIL2019_MILESTONES,
+    Checkpoint,
     canonicalize_limbs,
     load_checkpoint,
     make_checkpoint,
     save_checkpoint_atomic,
 )
 from sw.cli import main as cli_main
-from sw.driver import Csail2019Driver
+from sw.driver import Csail2019Driver, RunResult
 from sw.transport import AwsFpgaPciTransport, MockOclTransport
 
 
@@ -139,6 +143,7 @@ class TestDriverAndCheckpoints(unittest.TestCase):
                     chkpt_dir=tmpdir,
                     milestones=(4, 8, 16),
                     is_synthetic_modulus=True,
+                    skip_table_load=not rom_mode,  # keep the tables loaded above, so both write paths are tested
                 )
                 self.assertTrue(res.completed)
                 self.assertFalse(res.interrupted)
@@ -153,6 +158,60 @@ class TestDriverAndCheckpoints(unittest.TestCase):
                     self.assertTrue(ckpt.milestone)
                     self.assertEqual(ckpt.iteration, ms)
                     self.assertEqual(ckpt.canonical_w, pow(2, 1 << ms, mod))
+
+    def test_run_loads_tables_for_its_own_modulus(self) -> None:
+        cfg = TINY_128_M4
+        mod_a = get_default_modulus(cfg.mod_bits)
+        mod_b = (mod_a ^ (0x5A5A << 40)) | 1
+        tr = MockOclTransport(cfg, mod_a, read_phases=2)
+
+        def run(mod: int, target_iter: int, resume_from: Checkpoint | None = None) -> RunResult:
+            # One card and a new driver per run, like separate sw.cli processes. 100 squarings with no checkpoint is
+            # past spot_check_max_delta, so only the final value can show that the card used the wrong tables.
+            drv = Csail2019Driver(tr, preset_name=cfg.name)
+            res = drv.run(modulus=mod, target_iter=target_iter, resume_from=resume_from)
+            self.assertEqual(res.spot_checks_passed, 0)
+            self.assertEqual(res.canonical_w, pow(2, 1 << target_iter, mod))
+            return res
+
+        # Pause one run, use the card for another modulus, then resume the first.
+        first = run(mod_a, 100)
+        run(mod_b, 100)
+        paused = make_checkpoint(cfg, mod_a, iteration=100, target_iter=200, limbs=first.limbs)
+        run(mod_a, 200, resume_from=paused)
+
+    def test_run_replaces_tables_left_by_c_selftest(self) -> None:
+        # `test_csail2019 --selftest` writes 8 words of table 0 and then marks the tables valid.
+        cfg = SMALL_256_M4
+        mod = get_default_modulus(cfg.mod_bits)
+        tr = MockOclTransport(cfg, mod, read_phases=4)
+        tr.burst_write_table(0, list(range(1, 9)))
+        tr.poke32(regs.REG_TABLE_CMD, regs.TABLE_CMD_COMMIT_VALID)
+        drv = Csail2019Driver(tr, preset_name=cfg.name)
+        self.assertTrue(drv.status().tables_loaded)
+        res = drv.run(modulus=mod, target_iter=64, chkpt_interval=16)
+        self.assertEqual(res.spot_checks_passed, 4)
+        self.assertEqual(res.canonical_w, pow(2, 1 << 64, mod))
+
+    def test_skip_table_load_writes_no_tables(self) -> None:
+        cfg = TINY_128_M4
+        mod = get_default_modulus(cfg.mod_bits)
+
+        class CountingMock(MockOclTransport):
+            table_words = 0
+
+            def poke32(self, offset: int, value: int) -> None:
+                self.table_words += offset == regs.REG_TABLE_WDATA
+                super().poke32(offset, value)
+
+        tr = CountingMock(cfg, mod, read_phases=2)
+        drv = Csail2019Driver(tr, preset_name=cfg.name)
+        loaded = drv.load_tables(mod)
+        self.assertEqual(tr.table_words, loaded)
+        for skip, expected_words in ((True, loaded), (False, 2 * loaded)):
+            res = drv.run(modulus=mod, target_iter=16, skip_table_load=skip)
+            self.assertEqual(res.canonical_w, pow(2, 1 << 16, mod))
+            self.assertEqual(tr.table_words, expected_words)
 
     def test_interrupt_save_and_resume_continuity(self) -> None:
         cfg = TINY_128_M4
@@ -272,6 +331,24 @@ class TestCFfiAndCli(unittest.TestCase):
                     break
             self.assertEqual(drv.read_curr_iter(), 5)
             drv.soft_reset()
+
+    def test_cli_run_after_a_run_with_another_modulus(self) -> None:
+        mod_a = get_default_modulus(TINY_128_M4.mod_bits)
+        card = MockOclTransport(TINY_128_M4, mod_a, read_phases=2)  # shared, as sw.cli processes share a real card
+        with tempfile.TemporaryDirectory() as tmpdir:
+            modulus_file = Path(tmpdir) / "modulus.txt"
+            for mod in (mod_a, (mod_a ^ (0x5A5A << 40)) | 1):
+                modulus_file.write_text(hex(mod), encoding="utf-8")
+                out = io.StringIO()
+                with (
+                    patch("sw.cli._open_transport", return_value=(card, None, False, None)),
+                    contextlib.redirect_stdout(out),
+                ):
+                    rc = cli_main(
+                        ["run", "--modulus-file", str(modulus_file), "--target-iter", "100", "--milestones", "none"]
+                    )
+                self.assertEqual(rc, 0)
+                self.assertIn(f"W(100) mod n = 0x{pow(2, 1 << 100, mod):x}", out.getvalue())
 
     def test_cli_smoke_info_run_verify_reset(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

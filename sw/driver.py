@@ -242,7 +242,11 @@ class Csail2019Driver:
         skip_table_load: bool = False,
         use_auto_inc: bool = True,
     ) -> RunResult:
-        """Execute sequential squaring on hardware with checkpoints and milestone stops."""
+        """Execute sequential squaring on hardware with checkpoints and milestone stops.
+
+        Tables for `modulus` are loaded on every run. Set `skip_table_load` only if the card is known to hold
+        tables for the same modulus: nothing on the card records which modulus they belong to.
+        """
         if target_iter < 0 or chkpt_interval < 0:
             raise ValueError("target_iter and chkpt_interval must be non-negative")
         if modulus < 2 or modulus >= (1 << self._cfg.mod_bits):
@@ -287,10 +291,10 @@ class Csail2019Driver:
         if self.status().state != regs.SolverState.IDLE:
             self.soft_reset()
 
+        # STATUS.TABLES_LOADED is no reason to skip this: it survives SOFT_RESET, and an earlier run with another
+        # modulus or the C self-test may have set it.
         if not skip_table_load:
-            st = self.status()
-            if not st.rom_mode and not st.tables_loaded:
-                self.load_tables(modulus, use_auto_inc=use_auto_inc)
+            self.load_tables(modulus, use_auto_inc=use_auto_inc)
 
         self.write_state(init_limbs)
 
