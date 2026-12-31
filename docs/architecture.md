@@ -87,7 +87,7 @@ Rather than performing a costly 3072-bit full-width comparison and subtraction $
 
 ## 4. Solver Microarchitecture
 
-Following the **Gribok–Pasca–Langhammer (FPGA '23)** architecture adapted for `XCVU47P`, the solver pairs a **multi-cycle symmetric column-paired squarer** with **1-cycle-offset overlapped Horner table reduction**. It keeps the paper's redundant digits, most-significant-first multi-cycle schedule and overlapped reduction, but reduces through a chain of URAM table lookups where the paper multiplies by precomputed constants in DSPs; the [design review](design_review.md) compares the two.
+Following the **Gribok–Pasca–Langhammer (FPGA '23)** architecture adapted for `XCVU47P`, the solver pairs a **multi-cycle symmetric column-paired squarer** with **1-cycle-offset overlapped Horner table reduction**. It keeps the paper's redundant digits, most-significant-first multi-cycle schedule and overlapped reduction, but reduces through a chain of URAM table lookups where the paper multiplies by precomputed constants in DSPs; [Future Work](future_work.md) compares the two.
 
 ### 4.1 Folding Factor Trade-Off ($M \in \{4, 6\}$)
 
@@ -148,7 +148,7 @@ encoded in 16-bit canonical limb format. [`reduction_table_bank.sv`](../rtl/prim
 | `4` | `51` | `102` | `2` | `26` | `1,118` | `116.5%` (exceeds device) | `45` |
 | `3` (not simulated) | `67` | `134` | `4` | `17` | `731` (`238 / 238 / 255`) | `76.1%` | `42` |
 
-The split in brackets is `SLR0 / SLR1 / SLR2`: the floorplan puts URAM bit slices 0–13 in `SLR0`, 14–27 in `SLR1` and 28–42 in `SLR2`, so each bank uses 14 / 14 / 15 blocks. Up to `READ_PHASES = 4`, a bank fits one `URAM288` deep (`8 × 512 = 4,096` entries at 4 phases); more phases would need two blocks per slice, so they cost URAM instead of saving it. All rows pass the model's bound proof, but only the first has been built; the [design review](design_review.md) estimates what the others would gain.
+The split in brackets is `SLR0 / SLR1 / SLR2`: the floorplan puts URAM bit slices 0–13 in `SLR0`, 14–27 in `SLR1` and 28–42 in `SLR2`, so each bank uses 14 / 14 / 15 blocks. Up to `READ_PHASES = 4`, a bank fits one `URAM288` deep (`8 × 512 = 4,096` entries at 4 phases); more phases would need two blocks per slice, so they cost URAM instead of saving it. All rows pass the model's bound proof, but only the first has been built; [Future Work](future_work.md) estimates what the others would gain.
 
 Two compile-time table modes are supported via `TABLE_ROM_MODE`:
 
