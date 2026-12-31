@@ -1,6 +1,7 @@
 CC      ?= gcc
 MOCK    ?= 0
-SDK_DIR ?= $(AWS_FPGA_REPO_DIR)/sdk/userspace
+# Not named SDK_DIR: AWS's sdk_setup.sh exports that, and it points one folder higher.
+SDK_USERSPACE_DIR ?= $(AWS_FPGA_REPO_DIR)/sdk/userspace
 
 CFLAGS  := -std=c11 -O2 -Wall -Wextra -Werror -fPIC
 
@@ -14,9 +15,9 @@ LDLIBS   :=
 else
 LIB_NAME := libcsail2019_pci.so
 BIN_NAME := test_csail2019
-CPPFLAGS := -I. $(if $(AWS_FPGA_REPO_DIR),-I$(SDK_DIR)/include,)
+CPPFLAGS := -I. $(if $(AWS_FPGA_REPO_DIR),-I$(SDK_USERSPACE_DIR)/include,)
 SRCS     := csail2019_fpga_pci.c
-LDFLAGS  := $(if $(AWS_FPGA_REPO_DIR),-L$(SDK_DIR)/lib/so,)
+LDFLAGS  := $(if $(AWS_FPGA_REPO_DIR),-L$(SDK_USERSPACE_DIR)/lib/so,)
 LDLIBS   := -lfpga_mgmt
 endif
 
