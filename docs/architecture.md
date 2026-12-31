@@ -87,7 +87,7 @@ Rather than performing a costly 3072-bit full-width comparison and subtraction $
 
 ## 4. Solver Microarchitecture
 
-Following the **Gribok–Pasca–Langhammer (FPGA '23)** architecture adapted for `XCVU47P`, the solver pairs a **multi-cycle symmetric column-paired squarer** with **1-cycle-offset overlapped Horner table reduction**.
+Following the **Gribok–Pasca–Langhammer (FPGA '23)** architecture adapted for `XCVU47P`, the solver pairs a **multi-cycle symmetric column-paired squarer** with **1-cycle-offset overlapped Horner table reduction**. It keeps the paper's redundant digits, most-significant-first multi-cycle schedule and overlapped reduction, but reduces through a chain of URAM table lookups where the paper multiplies by precomputed constants in DSPs; [Future Work](future_work.md) compares the two.
 
 ### 4.1 Folding Factor Trade-Off ($M \in \{4, 6\}$)
 
@@ -103,9 +103,9 @@ To balance `DSP48E2` demand across all $M$ cycles, cycle $m \in \{0, \dots, M-1\
 | --- | --- | --- | --- | --- | --- |
 | Unfolded (infeasible) | 1 | 192 | 18,721 | >235% | Exceeds `XCVU47P` capacity |
 | Aggressive Folding | 4 | 48 | 4,680–4,681 | ~59% | Fewer cycles/iter; tighter SLR routing & lower $F_{\max}$ |
-| Balanced Folding (FPGA '23 baseline) | 6 | 32 | 3,120–3,121 | ~39% | Comfortable routing headroom across 3 SLRs; higher $F_{\max}$ |
+| Balanced Folding (built) | 6 | 32 | 3,120–3,121 | ~39% | Comfortable routing headroom across 3 SLRs; higher $F_{\max}$ |
 
-Both $M = 4$ and $M = 6$ are supported via the compile-time parameter `FOLD_FACTOR` so Vivado OOC synthesis determines which achieves lower $T_{\text{sq}} = N_{\text{cyc}} \cdot T_{\text{clk}}$.
+Both $M = 4$ and $M = 6$ are supported via the compile-time parameter `FOLD_FACTOR` so Vivado OOC synthesis determines which achieves lower $T_{\text{sq}} = N_{\text{cyc}} \cdot T_{\text{clk}}$. Only $M = 6$ has been built for F2; the FPGA '23 paper itself splits each multiplication into 8 iterations.
 
 ### 4.2 6-Stage Pipelined Squarer, Per-SLR State Replication & Overlapped Horner Schedule
 
@@ -138,12 +138,17 @@ $$T_{u,p}[v] = \left(v \cdot 2^{N + u \cdot w + \text{off}_p}\right) \bmod n, \q
 
 encoded in 16-bit canonical limb format. [`reduction_table_bank.sv`](../rtl/primitives/reduction_table_bank.sv) packs **`SLOTS_PER_BANK = 2 * READ_PHASES`** tables into each single-clock **True Dual-Port (`tdp_ram_slice.sv`)** bank with 2-cycle synchronous read latency (`OREG_A/B` hard output registers), slicing each 3072-bit entry across **`43` × 72-bit `URAM288`** primitives:
 
-| `FOLD_FACTOR` ($M$) | `reduce_limbs` ($K_L+3$) | Tables ($c=9$) | `READ_PHASES` | TDP Banks | `URAM288` (`banks × 43`) | % of `XCVU47P` (`960`) |
-| --- | --- | --- | --- | --- | --- | --- |
-| **`6` (default)** | `35` | `70` | **`4`** | **`9`** | **`387`** (`126 / 126 / 135`) | **`40.3%`** (exact `4096×72` depth) |
-| `6` | `35` | `70` | `3` | `12` | `516` (`180 / 168 / 168`) | `53.8%` (3 SLRs) |
-| `6` | `35` | `70` | `2` | `18` | `774` (`270 / 252 / 252`) | `80.6%` (3 SLRs) |
-| `4` | `51` | `102` | `2` | `26` | `1,118` | `116.5%` (exceeds device) |
+| `FOLD_FACTOR` ($M$) | `reduce_limbs` ($K_L+3$) | Tables ($c=9$) | `READ_PHASES` | TDP Banks | `URAM288` (`banks × 43`) | % of `XCVU47P` (`960`) | `CYC_PER_ITER` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **`6` (built)** | `35` | `70` | **`4`** | **`9`** | **`387`** (`126 / 126 / 135`) | **`40.3%`** (exact `4096×72` depth) | **`75`** |
+| `6` | `35` | `70` | `3` | `12` | `516` (`168 / 168 / 180`) | `53.8%` | `69` |
+| `6` | `35` | `70` | `2` | `18` | `774` (`252 / 252 / 270`) | `80.6%` | `63` |
+| `4` | `51` | `102` | `4` | `13` | `559` (`182 / 182 / 195`) | `58.2%` | `53` |
+| `4` | `51` | `102` | `3` | `17` | `731` (`238 / 238 / 255`) | `76.1%` | `49` |
+| `4` | `51` | `102` | `2` | `26` | `1,118` | `116.5%` (exceeds device) | `45` |
+| `3` (not simulated) | `67` | `134` | `4` | `17` | `731` (`238 / 238 / 255`) | `76.1%` | `42` |
+
+The split in brackets is `SLR0 / SLR1 / SLR2`: the floorplan puts URAM bit slices 0–13 in `SLR0`, 14–27 in `SLR1` and 28–42 in `SLR2`, so each bank uses 14 / 14 / 15 blocks. Up to `READ_PHASES = 4`, a bank fits one `URAM288` deep (`8 × 512 = 4,096` entries at 4 phases); more phases would need two blocks per slice, so they cost URAM instead of saving it. All rows pass the model's bound proof, but only the first has been built; [Future Work](future_work.md) estimates what the others would gain.
 
 Two compile-time table modes are supported via `TABLE_ROM_MODE`:
 

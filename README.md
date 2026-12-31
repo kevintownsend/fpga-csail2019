@@ -69,7 +69,7 @@ You need your own AWS account, and AWS charges for both steps:
 
 | Directory | What's inside |
 | --- | --- |
-| [`docs/`](docs/README.md) | Architecture, AWS playbooks and references |
+| [`docs/`](docs/README.md) | Architecture, future work, AWS playbooks and references |
 | [`rtl/`](rtl/README.md) | The solver itself, in SystemVerilog |
 | [`aws/`](aws/README.md) | What connects the solver to AWS F2: wrapper, build scripts and constraints |
 | [`sw/`](sw/README.md) | Host software: control, checkpoints and verification |
