@@ -258,16 +258,17 @@ All registers are 32-bit word-aligned (`addr[11:2]`). Multi-word 64-bit counters
 
    **Run 14 result:** timing is met with `+0.019 ns` of setup slack, so small RTL changes could reopen it. The tightest paths are the table-write commit address into `URAM288`, `slice_m_pre` → `slice_m` replicas, and `state_mid_q` → `state_slr0_q`. The worst router congestion dropped from level 6 to 5 for global wiring; northbound long wires are still at level 7. On the routed design, the 2-cycle exception reaches only the Stage 0 registers.
 
-6. **AWS F2 Small Shell 200 MHz DCP / AFI Build & Bring-Up:** **Done** — Run 14 is a clean 200 MHz `BuildAll` that meets timing (`CSAIL_USE_CORE_MMCM=1`, companion `CARRY8` pblock anchors, `SSI_SpreadSLLs / Explore / Explore`). Its AFI `afi-0be1f3e2b138de01e` (`agfi-0ddd30d12d3c8ac7a`, `us-east-1`) passed every check on an `f2.6xlarge` on 2026-12-31:
+6. **AWS F2 Small Shell 200 MHz DCP / AFI Build & Bring-Up:** **Done** — Run 14 is a clean 200 MHz `BuildAll` that meets timing (`CSAIL_USE_CORE_MMCM=1`, companion `CARRY8` pblock anchors, `SSI_SpreadSLLs / Explore / Explore`). Its AFI `afi-0be1f3e2b138de01e` (`agfi-0ddd30d12d3c8ac7a`, `us-east-1`) passed every check in two runs on an `f2.6xlarge` on 2026-12-31, the first with a synthetic modulus and the second with the published CSAIL 2019 modulus:
 
    | Check on the card | Result |
    | --- | --- |
    | Registers, C self-test, 64-squaring smoke test with 4 spot checks | Pass |
    | `268,435,456` (2^28) squarings, and the values at 2^20, 2^24, 2^26 and 2^27 | Equal to values computed separately in software |
-   | Second 3072-bit modulus, `10,000,000` squarings | Equal to the software value |
-   | Pause at `53,201,838`, run another modulus, then resume to 2^27 | Equal to the software value |
-   | Speed | `2,664,124` squarings/s, 0.1% below `200 MHz / 75` |
+   | First puzzle milestone, $2^{2^{28}} \bmod n$ with the published $n$ | Equal to the software value (hex `7ad9f2d9ad629cdb`…`fc2f1709dc8548f2`) |
+   | Another synthetic 3072-bit modulus, `10,000,000` squarings | Equal to the software value |
+   | Pause after about 53 million squarings, run another modulus, then resume to 2^27 | Equal to the software value |
+   | Speed | `2,664,124` and `2,664,212` squarings/s, 0.1% below `200 MHz / 75` |
    | Loading the tables (`2,580,480` words) | About `2.8 s` |
    | Power during a run (`Vccint` only) | `10 W`, highest reading `14 W` |
 
-   Both moduli were synthetic. The longest run took 101 seconds, so this says nothing about errors over days of running. See [`playbook_bitfile_creation_on_aws.md`](playbook_bitfile_creation_on_aws.md) for EC2 build/AFI creation and [`playbook_run_on_f2.md`](playbook_run_on_f2.md) for `f2.6xlarge` deployment.
+   The longest run took 101 seconds, so this says nothing about errors over days of running. See [`playbook_bitfile_creation_on_aws.md`](playbook_bitfile_creation_on_aws.md) for EC2 build/AFI creation and [`playbook_run_on_f2.md`](playbook_run_on_f2.md) for `f2.6xlarge` deployment.
