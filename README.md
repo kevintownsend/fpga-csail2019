@@ -30,16 +30,7 @@ Every step needs the answer from the step before, so adding more chips doesn't h
 
 ## How it works
 
-```mermaid
-flowchart TB
-    H["Host computer<br/>(Python and C)"] -->|"starting value,<br/>lookup tables"| W
-    subgraph F["FPGA"]
-        W["Current 3072-bit number"] --> S["Square it<br/>(3,121 multipliers)"]
-        S --> R["Reduce modulo n<br/>(lookup tables)"]
-        R -->|"one lap:<br/>75 clock cycles"| W
-    end
-    W -->|"results,<br/>checkpoints"| H
-```
+![The host computer sends the starting value and lookup tables to the FPGA. The FPGA squares the current 3072-bit number, reduces it modulo n, and repeats, taking 75 clock cycles per lap. Results and checkpoints go back to the host.](docs/images/how_it_works.svg)
 
 - **No long carries.** The number is stored as 193 small overlapping pieces, so a carry never has to ripple across all 3072 bits.
 - **Reused multipliers.** Each squaring is split into six parts, so the same 3,121 multipliers are used six times.

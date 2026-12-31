@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 250" width="800" height="250" role="img" aria-labelledby="t d" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" text-anchor="middle" fill="#1f2328">
+  <title id="t">How the solver works</title>
+  <desc id="d">The host computer sends the starting value and lookup tables to the FPGA. The FPGA squares the current 3072-bit number, reduces it modulo n, and repeats. One lap takes 75 clock cycles at 200 MHz. Results and checkpoints go back to the host.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="#57606a"/></marker>
+  </defs>
+  <rect x="0.5" y="0.5" width="799" height="249" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+  <rect x="300" y="20" width="482" height="210" rx="8" fill="#ddf4ff" stroke="#54aeff"/>
+  <text x="318" y="46" text-anchor="start" font-weight="600">FPGA</text>
+  <g fill="#ffffff" stroke="#57606a">
+    <rect x="18" y="78" width="140" height="74" rx="6"/>
+    <rect x="320" y="78" width="126" height="74" rx="6"/>
+    <rect x="480" y="78" width="126" height="74" rx="6"/>
+    <rect x="640" y="78" width="126" height="74" rx="6"/>
+  </g>
+  <g font-weight="600">
+    <text x="88" y="110">Host computer</text>
+    <text x="383" y="110">Current</text>
+    <text x="543" y="110">Square it</text>
+    <text x="703" y="110">Reduce mod <tspan font-style="italic">n</tspan></text>
+  </g>
+  <g font-size="14">
+    <text x="88" y="132">Python and C</text>
+    <text x="383" y="132">3072-bit number</text>
+    <text x="543" y="132">3,121 multipliers</text>
+    <text x="703" y="132">lookup tables</text>
+    <text x="229" y="66">starting value,</text>
+    <text x="229" y="84">lookup tables</text>
+    <text x="229" y="156">results,</text>
+    <text x="229" y="174">checkpoints</text>
+    <text x="543" y="190">one lap: 75 clock cycles at 200 MHz</text>
+  </g>
+  <g fill="none" stroke="#57606a" stroke-width="1.6" marker-end="url(#a)">
+    <path d="M158 98H319"/>
+    <path d="M320 132H159"/>
+    <path d="M446 115H479"/>
+    <path d="M606 115H639"/>
+    <path d="M703 152V194Q703 202 695 202H391Q383 202 383 194V153"/>
+  </g>
+</svg>
