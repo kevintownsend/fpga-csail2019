@@ -56,7 +56,7 @@ aws ec2 describe-images \
   --output table
 ```
 
-Launch `f2.6xlarge` with a **100 GiB `gp3` root volume**:
+Launch `f2.6xlarge` with a **120 GiB `gp3` root volume**. That is the AMI's own disk size, and EC2 rejects a root volume smaller than the AMI's snapshot:
 
 ```bash
 export AMI_ID="<ami-from-table-above>"
@@ -68,7 +68,7 @@ export F2_INSTANCE_ID=$(aws ec2 run-instances \
   --key-name "${KEY_NAME}" \
   --security-group-ids "${SG_ID}" \
   --iam-instance-profile "Name=${INSTANCE_PROFILE}" \
-  --block-device-mappings '[{"DeviceName":"/dev/sda1","Ebs":{"VolumeSize":100,"VolumeType":"gp3"}}]' \
+  --block-device-mappings '[{"DeviceName":"/dev/sda1","Ebs":{"VolumeSize":120,"VolumeType":"gp3"}}]' \
   --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=fpga-csail2019-runner}]' \
   --query 'Instances[0].InstanceId' \
   --output text)
@@ -100,11 +100,10 @@ ssh -i "${KEY_PEM}" ubuntu@"${F2_IP}"
 tmux new -s f2run
 ```
 
-Optional — install `just` so you can use the [`justfile`](../justfile) runtime shortcuts directly:
+Optional — install `just` so you can use the [`justfile`](../justfile) runtime shortcuts directly. Use `/usr/local/bin`: `sudo` ignores your own `PATH` on Ubuntu, so the `sudo -E just …` commands below can't find a copy in `~/.local/bin`:
 
 ```bash
-curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh | bash -s -- --to ~/.local/bin
-export PATH="$HOME/.local/bin:$PATH"
+curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh | sudo bash -s -- --to /usr/local/bin
 ```
 
 Ensure `aws-fpga` (`f2` branch) is available at `~/aws-fpga`, then clone `fpga-csail2019`:
@@ -118,6 +117,12 @@ fi
 
 git clone https://github.com/kevintownsend/fpga-csail2019.git "$HOME/fpga-csail2019"
 cd "$HOME/fpga-csail2019"
+```
+
+While the repository is private, that clone asks for a GitHub login. To avoid signing in on the instance, send your committed files from your **local terminal** instead (from the repository root, in the terminal used for Step 1):
+
+```bash
+git archive HEAD | ssh -i "${KEY_PEM}" ubuntu@"${F2_IP}" 'mkdir -p ~/fpga-csail2019 && tar x -C ~/fpga-csail2019'
 ```
 
 ---
@@ -139,7 +144,7 @@ just f2-sw-build
 *(Without `just`: `make -C aws/cl_csail2019/software/runtime all`.)*
 
 > [!NOTE]
-> **Root permissions for PCIe BAR0:** `fpga-load-local-image` and `fpga_pci_attach` on AppPF BAR0 require root (`sudo`). Pass `sudo -E` when running `test_csail2019`, `sw.cli`, or `just` runtime recipes so environment variables such as `PATH` and `LD_LIBRARY_PATH` (configured by `sdk_setup.sh`) are preserved.
+> **Root permissions for PCIe BAR0:** `fpga-load-local-image` and `fpga_pci_attach` on AppPF BAR0 require root (`sudo`). Run `test_csail2019`, `sw.cli`, and the `just` runtime recipes with `sudo -E`. On the Ubuntu AMI, `sudo` still replaces `PATH` and drops `LD_LIBRARY_PATH`. That is fine, because `sdk_setup.sh` installs the `fpga-*` tools and `libfpga_mgmt.so` where `sudo` finds them.
 
 ---
 
@@ -209,7 +214,7 @@ sudo -E python3 -m sw.cli --backend pci --slot 0 run \
   --chkpt-dir ./work/f2_smoke
 ```
 
-Every `run` first loads the reduction tables for its own modulus (2,580,480 words), so expect a pause before the squaring starts.
+Every `run` first loads the reduction tables for its own modulus (2,580,480 words), which takes about 3 seconds.
 
 Expect `Run COMPLETED: iter=64, milestones_hit=[16, 32, 64], ..., spot_checks_passed=4`. Verify the saved checkpoint JSON offline:
 
@@ -230,7 +235,7 @@ time sudo -E python3 -m sw.cli --backend pci --slot 0 run \
   --skip-tables
 ```
 
-`--skip-tables` reuses the tables from step 5c, so the time covers the squaring and not the table loading.
+`--skip-tables` reuses the tables from step 5c, so the time covers the squaring and not the table loading. The 200 MHz image `agfi-0ddd30d12d3c8ac7a` takes about 3.8 seconds, and measured `2.664 M sq/s` over a longer run.
 
 > [!WARNING]
 > Use `--skip-tables` only when the last run on this card used the same modulus. The card does not record which modulus its tables are for, and a mismatch gives wrong answers with no error unless checkpoints are close enough together (`--spot-check-max`, 64 by default) to be checked.
@@ -252,7 +257,7 @@ assert 2 <= n < (1 << 3072) and (n & 1) == 1
 
 Repeat the 64-iteration smoke test from step 5c with `--modulus-file /path/to/modulus_3072.txt` in place of `--preset csail3072_m6`.
 
-Start the production run inside `tmux` with `--milestones csail2019` ($2^k$ for $28 \le k < 56$) and periodic hardware checkpoints (e.g., `10000000000` — roughly every few minutes to ~15 minutes depending on `cyc_per_iter`):
+Start the production run inside `tmux` with `--milestones csail2019` ($2^k$ for $28 \le k < 56$) and periodic hardware checkpoints (e.g., `10000000000` — about once an hour at `2.67 M sq/s`):
 
 ```bash
 sudo -E just f2-run /path/to/modulus_3072.txt 2**56 10000000000 ./checkpoints_csail2019 csail2019
@@ -356,7 +361,7 @@ At every periodic checkpoint, milestone, or clean pause, [`sw/checkpoint.py`](..
 | --- | --- | --- |
 | `csail2019_open(slot=0) failed: -13` (`EACCES`) | Missing root permission to map PCIe AppPF BAR0 | Re-run with `sudo -E` and confirm slot `0` is loaded |
 | `csail2019_open(slot=0) failed: -71` (`EPROTO`) | AGFI not loaded or wrong AGFI (`magic`/`version` mismatch) | Run `sudo fpga-describe-local-image -S 0 -R -H` and verify `loaded` with `0xF019` / `0x1D0F` |
-| `FileNotFoundError: libcsail2019_pci.so` or `libfpga_mgmt.so: cannot open shared object file` | Runtime library not built or `sdk_setup.sh` env lost under `sudo` | Run `pushd ~/aws-fpga && source ./sdk_setup.sh && popd`, rebuild via `just f2-sw-build`, and invoke with `sudo -E` |
+| `FileNotFoundError: libcsail2019_pci.so` or `libfpga_mgmt.so: cannot open shared object file` | Runtime library not built, or `sdk_setup.sh` not run on this instance | Run `pushd ~/aws-fpga && source ./sdk_setup.sh && popd`, rebuild via `just f2-sw-build`, and invoke with `sudo -E` |
 | `fpga-load-local-image` fails (`AFI not found` / invalid state) | Region mismatch or AFI not yet `available` | Confirm `f2.6xlarge` is in the same `AWS_REGION` as the AGFI and `describe-fpga-images` shows `available` |
 | `Spot check mismatch` or `Hardware limb exceeded limb_max` | Tables for another modulus (`--skip-tables`, or an image built with `TABLE_ROM_MODE=1`), a timing violation in the AGFI build, or an unstable clock | Re-run without `--skip-tables`. If it still fails, check post-route `WNS`/`WHS` reports for the source DCP, verify `clk_main_a0` frequency, and re-run `test_csail2019 --selftest` |
 | Solver left in `PAUSED` / `DONE` after an ungraceful exit | Previous process exited without resetting hardware | Run `sudo -E just f2-reset` (`python3 -m sw.cli --backend pci --slot 0 reset`) before restarting or resuming |

@@ -1,6 +1,6 @@
 # Architecture Specification
 
-> **Status:** v1.1 200 MHz Target Architecture (200 MHz timing **closed in Run 14**, not yet run on hardware; see Section 6) — Core RTL, self-locking 200 MHz `clk_core` MMCM + async AXI4-Lite CDC bridge, AWS F2 Small Shell wrapper, C11/Python runtime, and verification suites are implemented and verified locally. Locked 3072-bit production defaults in [`cl_csail2019_defines.vh`](../aws/cl_csail2019/design/cl_csail2019_defines.vh): `MOD_BITS=3072`, `FOLD_FACTOR=6`, `TABLE_CHUNK_W=9`, `READ_PHASES=4`, `TABLE_ROM_MODE=0`, **`CYC_PER_ITER=75`**, `CSAIL_USE_CORE_MMCM=1`, **`CLK_CFG_ID=1` (200.0 MHz `clk_core`, `2.67M sq/s`)** (`3,121 DSP48E2`, `387 URAM288`). Run 10 on AWS EC2 F2 Small Shell (`XCVU47P`) proved **`214.7 MHz` effective $F_{\max}$** (`WNS=-0.657 ns @ 250 MHz`, `WHS=+0.008 ns`); Run 14 met timing at `200 MHz` (`WNS=+0.019 ns`, `WHS=+0.010 ns`).
+> **Status:** v1.1 200 MHz Target Architecture (200 MHz timing **closed in Run 14** and **verified on an `f2.6xlarge`**; see Section 6) — Core RTL, self-locking 200 MHz `clk_core` MMCM + async AXI4-Lite CDC bridge, AWS F2 Small Shell wrapper, C11/Python runtime, and verification suites are implemented and verified locally. Locked 3072-bit production defaults in [`cl_csail2019_defines.vh`](../aws/cl_csail2019/design/cl_csail2019_defines.vh): `MOD_BITS=3072`, `FOLD_FACTOR=6`, `TABLE_CHUNK_W=9`, `READ_PHASES=4`, `TABLE_ROM_MODE=0`, **`CYC_PER_ITER=75`**, `CSAIL_USE_CORE_MMCM=1`, **`CLK_CFG_ID=1` (200.0 MHz `clk_core`, `2.67M sq/s`)** (`3,121 DSP48E2`, `387 URAM288`). Run 10 on AWS EC2 F2 Small Shell (`XCVU47P`) proved **`214.7 MHz` effective $F_{\max}$** (`WNS=-0.657 ns @ 250 MHz`, `WHS=+0.008 ns`); Run 14 met timing at `200 MHz` (`WNS=+0.019 ns`, `WHS=+0.010 ns`).
 
 ## 1. Problem Specification
 
@@ -258,4 +258,16 @@ All registers are 32-bit word-aligned (`addr[11:2]`). Multi-word 64-bit counters
 
    **Run 14 result:** timing is met with `+0.019 ns` of setup slack, so small RTL changes could reopen it. The tightest paths are the table-write commit address into `URAM288`, `slice_m_pre` → `slice_m` replicas, and `state_mid_q` → `state_slr0_q`. The worst router congestion dropped from level 6 to 5 for global wiring; northbound long wires are still at level 7. On the routed design, the 2-cycle exception reaches only the Stage 0 registers.
 
-6. **AWS F2 Small Shell 200 MHz DCP / AFI Build & Bring-Up:** **In Progress** — Run 14 is a clean 200 MHz `BuildAll` that meets timing (`CSAIL_USE_CORE_MMCM=1`, companion `CARRY8` pblock anchors, `SSI_SpreadSLLs / Explore / Explore`). Its AFI `afi-0be1f3e2b138de01e` (`agfi-0ddd30d12d3c8ac7a`, `us-east-1`) is available. Running on hardware is still to do. See [`playbook_bitfile_creation_on_aws.md`](playbook_bitfile_creation_on_aws.md) for EC2 build/AFI creation and [`playbook_run_on_f2.md`](playbook_run_on_f2.md) for `f2.6xlarge` deployment.
+6. **AWS F2 Small Shell 200 MHz DCP / AFI Build & Bring-Up:** **Done** — Run 14 is a clean 200 MHz `BuildAll` that meets timing (`CSAIL_USE_CORE_MMCM=1`, companion `CARRY8` pblock anchors, `SSI_SpreadSLLs / Explore / Explore`). Its AFI `afi-0be1f3e2b138de01e` (`agfi-0ddd30d12d3c8ac7a`, `us-east-1`) passed every check on an `f2.6xlarge` on 2026-12-31:
+
+   | Check on the card | Result |
+   | --- | --- |
+   | Registers, C self-test, 64-squaring smoke test with 4 spot checks | Pass |
+   | `268,435,456` (2^28) squarings, and the values at 2^20, 2^24, 2^26 and 2^27 | Equal to values computed separately in software |
+   | Second 3072-bit modulus, `10,000,000` squarings | Equal to the software value |
+   | Pause at `53,201,838`, run another modulus, then resume to 2^27 | Equal to the software value |
+   | Speed | `2,664,124` squarings/s, 0.1% below `200 MHz / 75` |
+   | Loading the tables (`2,580,480` words) | About `2.8 s` |
+   | Power during a run (`Vccint` only) | `10 W`, highest reading `14 W` |
+
+   Both moduli were synthetic. The longest run took 101 seconds, so this says nothing about errors over days of running. See [`playbook_bitfile_creation_on_aws.md`](playbook_bitfile_creation_on_aws.md) for EC2 build/AFI creation and [`playbook_run_on_f2.md`](playbook_run_on_f2.md) for `f2.6xlarge` deployment.
