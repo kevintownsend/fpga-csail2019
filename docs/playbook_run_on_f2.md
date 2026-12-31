@@ -119,7 +119,7 @@ git clone https://github.com/kevintownsend/fpga-csail2019.git "$HOME/fpga-csail2
 cd "$HOME/fpga-csail2019"
 ```
 
-While the repository is private, that clone asks for a GitHub login. To avoid signing in on the instance, send your committed files from your **local terminal** instead (from the repository root, in the terminal used for Step 1):
+That clone gets the published `main` branch. To run commits you haven't pushed, send them from your **local terminal** instead of cloning `fpga-csail2019` (from the repository root, in the terminal used for Step 1):
 
 ```bash
 git archive HEAD | ssh -i "${KEY_PEM}" ubuntu@"${F2_IP}" 'mkdir -p ~/fpga-csail2019 && tar x -C ~/fpga-csail2019'

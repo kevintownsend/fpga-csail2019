@@ -142,7 +142,7 @@ ssh -F work/f2build.ssh builder 'df -h / | tail -1; cat /run/systemd/shutdown/sc
 
 ## Step 3: Copy the Code and Verify the Environment
 
-1. **Copy `fpga-csail2019` over SSH.** The repository is private, so an HTTPS clone on the build host would need GitHub credentials. A git bundle avoids that and keeps the exact commit:
+1. **Copy `fpga-csail2019` over SSH.** A git bundle keeps the exact commit and works for commits you haven't pushed. If you have no changes of your own, running `git clone https://github.com/kevintownsend/fpga-csail2019.git` on the build host works too.
 
    ```bash
    source work/f2build.env
@@ -422,5 +422,4 @@ To pick up later or in a new session: `Check <run tag>: read the results from S3
 | `ERROR: [Vivado 12-3330] encrypt 1735: Failed to encrypt` | Missing/mismatched IEEE 1735 encryption license or keyfile | Re-source `hdk_setup.sh`, confirm AWS Developer AMI Vivado license, or test with `just f2-build-dcp-debug` (`--no-encrypt`) |
 | Post-route `WNS < 0` on 3072-bit `clk_core` (200 MHz) or `clk_main_a0` (250 MHz) | Cross-SLR routing / congestion between `squarer_slice` and `horner_reducer` | Keep `CSAIL_USE_CORE_MMCM=1` (200 MHz `clk_core`; Run 14 met timing with `SSI_SpreadSLLs / Explore / Explore`), or try `just place=SSI_SpreadLogic_high phy_opt=AggressiveExplore route=AggressiveExplore f2-build-dcp` |
 | SSH times out | Your IP address changed, the instance stopped, or it has a new IP after a restart | Check the instance state, redo Step 2, and replace the old IP address in the security group |
-| `git clone` on the build host asks for a username | The repository is private | Copy it with a git bundle (Step 3) |
 | `create-fpga-image` fails with S3 access denied | Missing IAM permissions or S3 bucket in a different region | Ensure EC2 role/credentials allow S3 read/write and S3 bucket is in `${AWS_REGION}` |

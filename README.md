@@ -10,7 +10,7 @@ An open-source chip design for the calculation behind MIT's CSAIL 2019 time-lock
 
 | | Measured on one AWS `f2.6xlarge` |
 | --- | --- |
-| Speed | **2.66 million squarings per second**, or 375 nanoseconds each |
+| Speed | **2.66 million squarings per second**, or 375 nanoseconds each (75 clock cycles at 200 MHz) |
 | First puzzle milestone | 268,435,456 squarings (2<sup>28</sup>) in 101 seconds |
 | Correctness | The milestone answer, and four results along the way, match software exactly |
 | Compared with a CPU | About 5 times faster than one core of a laptop processor (GMP on an AMD Ryzen 7 PRO 6850U) |
@@ -30,16 +30,7 @@ Every step needs the answer from the step before, so adding more chips doesn't h
 
 ## How it works
 
-```mermaid
-flowchart LR
-    H["Host computer<br/>Python and C"] -->|"starting value,<br/>lookup tables"| W
-    subgraph F["FPGA: one lap = 75 clock cycles at 200 MHz"]
-        W["Current<br/>3072-bit number"] --> S["Square it<br/>3,121 multipliers"]
-        S --> R["Reduce modulo n<br/>with lookup tables"]
-        R --> W
-    end
-    W -->|"results,<br/>checkpoints"| H
-```
+![The host computer sends the starting value and lookup tables to the FPGA. The FPGA squares the current 3072-bit number, reduces it modulo n, and repeats, taking 75 clock cycles per lap. Results and checkpoints go back to the host.](docs/images/how_it_works.svg)
 
 - **No long carries.** The number is stored as 193 small overlapping pieces, so a carry never has to ripple across all 3072 bits.
 - **Reused multipliers.** Each squaring is split into six parts, so the same 3,121 multipliers are used six times.
