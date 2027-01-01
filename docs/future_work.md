@@ -8,7 +8,7 @@ Only today's configuration has been built and measured. Every other speed on thi
 
 - **The reduction chain takes most of the time.** 66 of the 75 cycles per squaring are six reduction steps that must run one after another.
 - **Other fold factors fit the chip.** Fold factor 4 with 4 read phases needs 53 cycles (1.42× faster), and fold factor 3 needs 42 (1.79×). Both need no new logic, only parameter and floorplan changes, and both pass the model's bound proof.
-- **The published solver has no chain.** It multiplies each overflowing piece by a precomputed constant and adds the results, so nothing waits for an earlier reduction. The same idea here would take about 23–28 cycles, roughly 3× faster, but needs a new reducer.
+- **The published solver has no chain.** It multiplies each overflowing piece by a precomputed constant and adds the results, so nothing waits for an earlier reduction. The same idea here would take about 30 cycles, roughly 2.5× faster, but needs a new reducer.
 - **Wider multipliers wouldn't help on their own.** The 17×17 products use 65% of each `DSP48E2`, but the multipliers do useful work in only 6 of the 75 cycles.
 - **Nothing checks the arithmetic.** A residue check would let the host verify any result almost instantly, and would make a faster clock safe to try.
 
@@ -101,12 +101,14 @@ Keeping the accumulator in carry-save form, and folding its carry into the next 
 
 This applies the published solver's idea to this design: reduce each slice's overflow independently and add the results.
 
-- Each slice's high window has 35 limbs of 17 bits. Each limb is multiplied by a 3,072-bit constant 2<sup>*k*</sup> mod *n* for its exact position, cut into 24-bit pieces so that one `DSP48E2` (26×17 unsigned) handles each piece. That is 128 multipliers per limb, or 4,480 per window.
+- Each slice's high window has 35 limbs of up to 18 bits. Their carries are split off first, because a `DSP48E2` multiplies 26×17 bits unsigned. Each limb is then multiplied by a 3,072-bit constant 2<sup>*k*</sup> mod *n* for its exact position, cut into 24-bit pieces so that one `DSP48E2` handles each piece. That is 128 multipliers per limb, or 4,480 per window.
 - Reducing one window every 2 cycles needs about 2,240 multipliers, or about 5,360 with the squarer (68% of the Small Shell's share).
 - The constants are 6 × 35 = 210 values of 3,072 bits, about 0.65 Mb, instead of 82.6 Mb of tables. All 387 `URAM288` blocks are freed, and loading at startup drops from about 2.8 s to a fraction of a second.
-- The running total grows by about 26 bits, so the number format needs about two more limbs.
+- The running total grows by up to 24 bits, so the number format needs one more limb.
 
-Estimated cycles: the six slices enter the squarer 2 cycles apart (10 cycles), and the last leaves it 6 cycles later. Then come multiplying by constants (about 4), adding (about 3), accumulating and normalizing (2), and the state hand-off (3). That is about 28 cycles, or 23 if a slice could enter every cycle: 115–140 ns at 200 MHz, roughly 2.7–3.3× faster than today.
+Estimated cycles: the six slices enter the squarer 2 cycles apart (10 cycles), and the last leaves it 6 cycles later. Then come splitting carries (1), multiplying by constants (about 4, plus 1 because the shared multipliers take each window in two halves), adding (about 3), accumulating and normalizing (2), and the state hand-off (3). That is about 30 cycles, or 150 ns at 200 MHz: roughly 2.5× faster than today. Fan-out to multipliers on all three SLRs could push it to about 33.
+
+Letting a slice enter every cycle isn't realistic. It needs a whole window's 4,480 multipliers at once, or about 7,600 with the squarer: 96% of the Small Shell's share.
 
 It means a new reducer, a new model and bound proof, new tests and a new floorplan, so it's a research project rather than a tuning step.
 
@@ -151,7 +153,7 @@ The clock here is fixed when the image is built (`CLK_CFG_ID`: 250, 200, 187.5 o
 
 1. **The residue check**, together with step 2 if possible. It makes every later result checkable and allows clock experiments.
 2. **Fold factor 4 with 4 read phases**: about 1.4× for parameter and floorplan changes, in one paid build.
-3. **Reducing each window on its own**: roughly 3×, but a research project.
+3. **Reducing each window on its own**: roughly 2.5×, but a research project.
 
 ## Sources
 
